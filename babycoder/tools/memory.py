@@ -31,6 +31,22 @@ AGENT MEMORY toolkit: long-term memory, per agent, as plain markdown files in
                the consolidation, and it is always in front of her rather than
                waiting to be recalled - who you are talking to is not
                something you look up.
+  subjects.md  what she has worked out about a subject, as opposed to about a
+               person. One section per subject - canal locks, abandoned
+               places, how herons hunt - each a few sentences rewritten during
+               a full night from every conclusion of hers tagged with it.
+
+               The same mechanism as a person's topics, pointed at a subject
+               instead of a person, and deliberately NOT always in front of
+               her. Who you are talking to is present; what you know about
+               canal locks is something you look up. So only the list of
+               subject names reaches her unasked, and the body comes back
+               through about_subject when the subject actually comes up.
+
+               Her individual conclusions stay in memories.md. Once a subject
+               note covers one, the note is what surfaces and the conclusion
+               stops being offered on its own: carrying the same thing in two
+               forms is the bug the diary had with its forty fragments.
   asks.md      questions she is holding for the person she talks to - things
                no amount of looking up could answer, because they are about
                him. Deliberately NOT goals: a goal is something she can make
@@ -43,6 +59,14 @@ AGENT MEMORY toolkit: long-term memory, per agent, as plain markdown files in
                A merge removes its sources from memories.md, so without this
                there would be no way to judge afterwards whether sleep kept
                the meaning, lost it, or bent it.
+  tally.md     a count of named events, so a thing that silently never
+               happens is visible as a zero. Every bug found in this agent so
+               far was a model answer not matching what the code expected,
+               with the fallback being to carry on as though it had: a verdict
+               misparsed and filed as a thought, a note gated on a command
+               nobody had typed, a refusal stored as knowledge. None of them
+               printed anything. A line reading "asked: 0" would have shown
+               the first one on the first evening.
   sleep_log.md one section per night: which memories each dream drew on,
                what was merged, what faded, what she woke up wondering.
 
@@ -93,29 +117,98 @@ ASK_OFFERS_BEFORE_STALE = 3
 # memory only ever grows.
 MAX_MEMORIES = 2000
 CLOSED_GOALS_KEPT = 50
+# A goal you told her to drop, with /forget. Kept as a closed goal carrying
+# this outcome rather than in a file of its own: goals.md already holds closed
+# goals, is already reread when it changes, and you can undo one by deleting
+# its section by hand. add_goal refuses anything mostly the same words again,
+# so forgetting a thought also stops the next cycle setting it anew.
+FORGOTTEN = "forgotten, told to drop it"
 
-# How much a memory carries, 0-100. An integer, not a fraction, because this
-# file is meant to be read and edited by hand: you can see at a glance that 90
-# outranks 30, and 0.0014 tells you nothing.
+###############################################################################
+# WHAT KIND OF MEMORY, AND WHAT THAT MEANS
 #
-# First tag that matches decides, so the order here is the order of priority.
-# A lesson is something she set out to work out and settled - the one kind of
-# memory that is an answer rather than a record, so it starts highest and is
-# the last to go. Her own half-thoughts on the way there start lowest: there
-# are a great many of them and each is superseded by whatever she concluded.
+# One kind per memory, and one table saying how every kind behaves. This is
+# the single most load-bearing table in the agent, and it exists because the
+# tags were doing its job: ten of them had come to carry structural meaning,
+# and the predicates reading them were scattered - one function checked three
+# conditions, another skipped four sorts of thing, a third protected two tags
+# plus a range of numbers. Adding a kind meant finding every reader, and
+# failing to do that is exactly how a conclusion about a dream came to be
+# filed as a fact about the world.
+#
+# Now: add a row. Every reader asks the table.
+#
+# kind is DERIVED from the tags, in the order below, so nothing on disk had to
+# change and a memory file written by any earlier version still means what it
+# meant. The tags remain what you edit by hand; the kind is what the code
+# reasons about.
+#
+#   weight / floor  where it starts, and how low it may decay (see below)
+#   thin            may be dropped when the store is full
+#   recall          may surface on a word match
+#   always          put in front of her every time, so never recalled
+#   dream           may be woven into a dream
+###############################################################################
+
 WEIGHT_MAX = 100
 WEIGHT_DEFAULT = 50
-# #person outranks everything: it is something the person she talks to told
-# her about himself, which no search and no amount of thinking could recover.
-# Lose it and it is gone for good, unless he happens to say it again.
-WEIGHT_BY_TAG = (("person", 100), ("lesson", 90), ("diary", 80),
-                 ("conversation", 55), ("thinking", 30))
-
-# Below this a memory stops decaying. What she worked out does not fade to
-# nothing just because the subject has not come up in a month; a conversation
-# line does.
-WEIGHT_FLOOR_BY_TAG = (("person", 60), ("lesson", 40), ("diary", 30))
 WEIGHT_FLOOR_DEFAULT = 0
+
+KINDS = {
+    # Something the person she talks to told her about themselves. No search
+    # and no amount of thinking could recover it: lose it and it is gone
+    # unless they happen to say it again. Hence the highest weight and the
+    # highest floor. Not recalled because her notes on them are always in
+    # front of her already.
+    "person":       dict(weight=100, floor=60, thin=False, recall=False,
+                         always=True, wander=True,  dream=True),
+    # Something she set out to work out and settled. An answer rather than a
+    # record, so it outlives the half-thoughts it came from.
+    "lesson":       dict(weight=90,  floor=40, thin=False, recall=True,
+                         always=False, wander=True, dream=True),
+    # A day of her life. Her founding memories say who she was; the diary says
+    # what has happened since.
+    "diary":        dict(weight=80,  floor=30, thin=False, recall=True,
+                         always=False, wander=True, dream=True),
+    # What she made of a dream. Nothing in a dream happened, so this is never
+    # a fact about the world and never dream material either - that way round
+    # is an echo chamber by a longer route.
+    "dreamt":       dict(weight=30,  floor=0,  thin=True,  recall=False,
+                         always=False, wander=False, dream=False),
+    # Something that was said. Fades; what she knows about the person is a
+    # different thing from the line they said it in.
+    "conversation": dict(weight=55,  floor=0,  thin=True,  recall=True,
+                         always=False, wander=True, dream=True),
+    # A half-thought on the way to something. There are a great many, and each
+    # is superseded by whatever she concluded, so they are kept out of recall
+    # and out of her wandering: a mind meeting its own earlier doubts just
+    # doubts them again.
+    "thinking":     dict(weight=30,  floor=0,  thin=True,  recall=False,
+                         always=False, wander=False, dream=True),
+    # Anything a hand-written entry did not label.
+    "other":        dict(weight=50,  floor=0,  thin=True,  recall=True,
+                         always=False, wander=True, dream=True),
+}
+
+# Most specific first. A conclusion about a dream carries #thinking and
+# #dreamt and is dreamt; a fact about someone carries #lesson and #person and
+# is person.
+KIND_ORDER = ("person", "dreamt", "lesson", "diary", "conversation", "thinking")
+
+
+def kind_of(m):
+    """What kind of memory this is, from its tags."""
+    tags = set(m["tags"] if isinstance(m, dict) else m)
+    for kind in KIND_ORDER:
+        if kind in tags:
+            return kind
+    return "other"
+
+
+def behaviour(m, trait):
+    """One thing the table says about this memory: thin, recall, always,
+    dream, weight, floor."""
+    return KINDS[kind_of(m)][trait]
 
 # Being used is the only thing that raises a weight: a memory that keeps
 # turning out to be relevant earns its place, without anyone judging it.
@@ -184,22 +277,32 @@ def _content_words(text):
             if w not in _EMPTY_WORDS and len(w) >= 3}
 
 
+def _mostly_same(a, b, threshold=0.6):
+    """True when two lines are mostly the same words: most of the shorter
+    one's words appear in the longer. Crude on purpose. It only has to catch
+    one question reworded as another ("what do urban explorers look for" /
+    "what factors do urban explorers consider"), not paraphrase in general."""
+    wa, wb = _content_words(a), _content_words(b)
+    if not wa or not wb:
+        return False
+    return len(wa & wb) / min(len(wa), len(wb)) >= threshold
+
+
+def forget_match(text):
+    """The words a /forget will be compared on, so the console can show what
+    else it may catch. The same words _mostly_same uses, which is the point:
+    anything else would be a second opinion that drifts from the first."""
+    return sorted(_content_words(text))
+
+
 def _default_weight(tags):
     """What a memory of this kind starts at."""
-    tags = set(tags or [])
-    for tag, weight in WEIGHT_BY_TAG:
-        if tag in tags:
-            return weight
-    return WEIGHT_DEFAULT
+    return KINDS[kind_of(tags or [])]["weight"]
 
 
 def _weight_floor(tags):
     """How low a memory of this kind may decay."""
-    tags = set(tags or [])
-    for tag, floor in WEIGHT_FLOOR_BY_TAG:
-        if tag in tags:
-            return floor
-    return WEIGHT_FLOOR_DEFAULT
+    return KINDS[kind_of(tags or [])]["floor"]
 
 
 def _clamp_weight(value, tags):
@@ -223,6 +326,8 @@ PERSON_HEADER = re.compile(r"^## (\S.*?)\s*$")
 TOPIC_HEADER = re.compile(r"^### (\S.*?)\s*$")
 # What a note loaded from the older one-note-per-person format becomes.
 GENERAL_TOPIC = "in general"
+# A subject has no second axis, so one level of heading is the whole shape.
+SUBJECT_HEADER = PERSON_HEADER
 DREAM_HEADER = re.compile(r"^## (\S+ \S+)(?:\s+\(from (.*)\))?\s*$")
 
 
@@ -233,8 +338,8 @@ class MemorySystem:
         self.folder = str(folder or ws().memory_path)
         os.makedirs(self.folder, exist_ok=True)
         self.paths = {name: os.path.join(self.folder, f"{name}.md")
-                      for name in ("memories", "goals", "asks", "people", "dreams",
-                                   "state", "merged", "sleep_log")}
+                      for name in ("memories", "goals", "asks", "people", "subjects",
+                                   "dreams", "state", "merged", "sleep_log", "tally")}
         self._seen = {}               # file -> mtime when we last read or wrote it
         self._memories = []           # dicts: id, when, content, tags; oldest first
         self.goals, self.dreams = [], []
@@ -245,6 +350,10 @@ class MemorySystem:
         # What she knows about each person she talks to: one entry per
         # person, holding one note per topic.
         self.people = []
+        # What she has worked out about each subject: one note per subject.
+        # Flat, because a subject has no second axis the way a person has
+        # topics - the subject IS the topic.
+        self.subjects = []
         self.wake_cycles = 0
         # Number of the newest memory when sleep last finished. Anything newer
         # has not been slept on yet.
@@ -254,6 +363,8 @@ class MemorySystem:
         # while she does it records it as its origin (see add_goal).
         self.activity = "unknown"
         self.last_merge = None
+        # Counts of named events, read lazily; see count().
+        self._tally = None
         self._migrate()
         self._sync(force=True)
 
@@ -273,6 +384,7 @@ class MemorySystem:
         which is what makes editing her memory by hand while she runs work."""
         for name, load in (("memories", self._load_memories), ("goals", self._load_goals),
                            ("asks", self._load_asks), ("people", self._load_people),
+                           ("subjects", self._load_subjects),
                            ("dreams", self._load_dreams), ("state", self._load_state)):
             if force or self._mtime(name) != self._seen.get(name):
                 load()
@@ -466,11 +578,13 @@ class MemorySystem:
             if topic is None:
                 # Body before any ### heading: the older format. Give it a
                 # topic so nothing the previous version wrote is lost.
-                if not line.strip():
+                if not line.strip() or line.startswith("tags:"):
                     continue
                 topic = {"topic": GENERAL_TOPIC, "note": [],
                          "updated": _now(), "from_id": 0}
                 person["topics"].append(topic)
+            if line.startswith("tags:"):
+                continue              # an index of the headings below, derived
             if line.startswith("- updated:"):
                 topic["updated"] = line.partition(":")[2].strip() or _now()
             elif line.startswith("- from_id:"):
@@ -496,7 +610,13 @@ class MemorySystem:
                "file when it changes. from_id is the newest memory a topic covers - "
                "anything newer reaches her as itself until the next night folds it in. -->\n"]
         for person in self.people:
-            out.append(f"## {person['name']}\n")
+            out.append(f"## {person['name']}")
+            # An index of the sides of them she knows about. Derived from the
+            # topic headings below, never edited on its own: it is a view, so
+            # it cannot drift from what is actually there.
+            if person["topics"]:
+                out.append("tags: " + ", ".join(t["topic"] for t in person["topics"]))
+            out.append("")
             for t in person["topics"]:
                 out.append(f"### {t['topic']}")
                 out.append(f"- updated: {t.get('updated', '')}")
@@ -588,6 +708,108 @@ class MemorySystem:
         return [{"name": p["name"], "topics": [dict(t) for t in p["topics"]]}
                 for p in self.people]
 
+    # -- subjects.md -----------------------------------------------------------
+    #
+    # Deliberately flatter than people.md. A person has sides to them, so they
+    # need a second level of heading; a subject is already the thing itself,
+    # and nesting it would mean inventing an axis to nest it on.
+
+    def _load_subjects(self):
+        subjects, current = [], None
+        for line in self._read("subjects"):
+            heading = SUBJECT_HEADER.match(line)
+            if heading:
+                current = {"subject": heading.group(1).strip().lower(), "note": [],
+                           "updated": _now(), "from_id": 0}
+                subjects.append(current)
+                continue
+            if line.startswith("#") or current is None:
+                continue                      # the file's own title
+            if line.startswith("- updated:"):
+                current["updated"] = line.partition(":")[2].strip() or _now()
+            elif line.startswith("- from_id:"):
+                try:
+                    current["from_id"] = int(line.partition(":")[2].strip())
+                except ValueError:
+                    pass
+            else:
+                current["note"].append(line)
+        for s in subjects:
+            s["note"] = "\n".join(s["note"]).strip()
+        # An empty section, from a note that was blanked, is not a subject.
+        self.subjects = [s for s in subjects if s["note"]]
+
+    def _save_subjects(self):
+        out = ["# Subjects\n",
+               "<!-- What she has worked out about each subject, as opposed to about a "
+               "person. '## subject' is one subject and the lines under it are what she "
+               "knows about it, rewritten during a full night from her own conclusions "
+               "tagged with it. Edit or add one by hand the same way; she rereads this file "
+               "when it changes. from_id is the newest conclusion a note covers - anything "
+               "newer reaches her as itself until the next night folds it in. Only the "
+               "names reach her unasked: the bodies come back through about_subject. -->\n"]
+        for s in self.subjects:
+            out.append(f"## {s['subject']}")
+            out.append(f"- updated: {s.get('updated', '')}")
+            out.append(f"- from_id: {s.get('from_id', 0)}")
+            # A body line starting with a heading marker would split the
+            # section when it is read back. Indent it one space.
+            out.append(re.sub(r"^(#{2,3}) ", r" \1 ", s.get("note", ""), flags=re.MULTILINE))
+            out.append("")
+        _write_atomic(self.paths["subjects"], "\n".join(out) + "\n")
+        self._mark("subjects")
+
+    def _subject(self, name, create=False):
+        wanted = " ".join(str(name or "").lower().split())
+        if not wanted:
+            return None
+        found = next((s for s in self.subjects
+                      if " ".join(s["subject"].lower().split()) == wanted), None)
+        if found is None and create:
+            found = {"subject": wanted, "note": "", "updated": _now(), "from_id": 0}
+            self.subjects.append(found)
+        return found
+
+    def subject_note(self, name):
+        """What she knows about one subject, or None if she has not built a
+        note on it. Case and spacing do not matter."""
+        self._sync()
+        found = self._subject(name)
+        return dict(found) if found else None
+
+    def set_subject_note(self, name, note, from_id=0):
+        """Replace what she knows about one subject. Replaced rather than
+        appended, for the reason set_person_topic is: the note is a view of
+        the conclusions tagged with that subject, so adding to it would say
+        the same things twice. An empty note removes the subject."""
+        self._sync()
+        note = str(note).strip()
+        if not note:
+            wanted = " ".join(str(name or "").lower().split())
+            self.subjects = [s for s in self.subjects
+                             if " ".join(s["subject"].lower().split()) != wanted]
+            self._save_subjects()
+            return None
+        found = self._subject(name, create=True)
+        found["note"], found["from_id"], found["updated"] = note, int(from_id), _now()
+        self._save_subjects()
+        return dict(found)
+
+    def forget_subject(self, name):
+        self._sync()
+        found = self._subject(name)
+        if not found:
+            return False
+        self.subjects = [s for s in self.subjects if s is not found]
+        self._save_subjects()
+        return True
+
+    def subjects_known(self):
+        """Every subject she has a note on, most recently written first."""
+        self._sync()
+        return sorted((dict(s) for s in self.subjects),
+                      key=lambda s: s.get("updated", ""), reverse=True)
+
     # -- dreams.md -------------------------------------------------------------
 
     def _load_dreams(self):
@@ -671,6 +893,47 @@ class MemorySystem:
         self._append("merged", "Merges made during sleep", "\n".join(lines))
         # The last merge, for a console that wants to show it as it happens.
         self.last_merge = ([dict(m) for m in originals], dict(merged))
+
+    # -- tally.md --------------------------------------------------------------
+
+    def tick(self, event, n=1):
+        """Add to a named count. Not count(), which is how many memories there
+        are. Deliberately not a log either: a log of things that happened
+        cannot show you the thing that never happens, which is the whole
+        failure this exists for."""
+        self._sync_tally()
+        self._tally[str(event)] = self._tally.get(str(event), 0) + int(n)
+        self._save_tally()
+        return self._tally[str(event)]
+
+    def tallies(self):
+        self._sync_tally()
+        return dict(self._tally)
+
+    def _sync_tally(self):
+        if self._tally is not None and self._mtime("tally") == self._seen.get("tally"):
+            return
+        self._tally = {}
+        for line in self._read("tally"):
+            name, _, value = line.rpartition(":")
+            name = name.strip().lstrip("- ")
+            try:
+                self._tally[name] = int(value.strip())
+            except ValueError:
+                continue
+        self._mark("tally")
+
+    def _save_tally(self):
+        lines = ["# Tally\n",
+                 "<!-- A count of named events, cumulative, so that something which "
+                 "silently never happens shows up as a zero rather than as nothing at "
+                 "all. Delete a line to reset it; delete the file to reset everything. "
+                 "-->\n"]
+        width = max((len(k) for k in self._tally), default=0)
+        for name in sorted(self._tally):
+            lines.append(f"- {name.ljust(width)} : {self._tally[name]}")
+        _write_atomic(self.paths["tally"], "\n".join(lines) + "\n")
+        self._mark("tally")
 
     def log_night(self, text):
         """Append one night's section to sleep_log.md."""
@@ -759,7 +1022,7 @@ class MemorySystem:
 
     def add_memory(self, content, tags=None, weight=None):
         """Keep something. weight is 0-100 and defaults to what this kind of
-        memory starts at (WEIGHT_BY_TAG); pass it when the caller knows better
+        memory starts at (see KINDS); pass it when the caller knows better
         than the tags do - her own spoken lines are worth less to keep than
         what the other person said, and both are tagged #conversation."""
         self._sync()
@@ -943,9 +1206,8 @@ class MemorySystem:
         excess = len(self._memories) - limit
         if excess <= 0:
             return 0
-        keep_tags = {"lesson", "diary"}
         droppable = [m for m in self._memories
-                     if m["id"] > protect_first and not (keep_tags & set(m["tags"]))]
+                     if m["id"] > protect_first and behaviour(m, "thin")]
         droppable.sort(key=lambda m: (m.get("weight", _default_weight(m["tags"])), m["id"]))
         drop = {m["id"] for m in droppable[:excess]}
         if not drop:
@@ -996,6 +1258,15 @@ class MemorySystem:
         self._sync()
         content = _one_line(content)
         key = content.lower()
+        # Told to forget this one. Refused here rather than in each of the
+        # three places a goal can be set, because this is what they all go
+        # through, the model's own goal_add tool included. An injected goal is
+        # exempt: you are the operator, so /goal overrules an earlier /forget.
+        if origin != "injected":
+            for dropped in self.forgotten_goals():
+                if key == dropped.lower() or _mostly_same(content, dropped):
+                    self.tick("goal.refused_forgotten")
+                    return None
         for goal in self.goals:
             if goal["status"] == "open" and goal["key"] == key:
                 return goal
@@ -1006,7 +1277,10 @@ class MemorySystem:
         open_goals = self.open_goals()
         if len(open_goals) > MAX_GOALS:
             self._close(min(open_goals, key=lambda g: g["touched"]), "crowded out by newer interests")
-        closed = [g for g in self.goals if g["status"] != "open"]
+        # A forgotten goal is not a record of something she did, it is the
+        # instruction not to do it again, so it does not age out with the rest.
+        closed = [g for g in self.goals
+                  if g["status"] != "open" and g.get("outcome") != FORGOTTEN]
         if len(closed) > CLOSED_GOALS_KEPT:
             drop = {g["id"] for g in closed[:-CLOSED_GOALS_KEPT]}
             self.goals = [g for g in self.goals if g["id"] not in drop]
@@ -1023,6 +1297,43 @@ class MemorySystem:
         if live is not goal:
             goal.update(status=live["status"], outcome=live["outcome"], touched=live["touched"])
         self._save_goals()
+
+    def forget_words(self, text):
+        """The words a /forget will be compared on, so the console can show
+        what else it may catch. A method rather than a loose function because
+        the caller already holds the store, and reaching a module-level name
+        through whatever `from babycoder import memory` resolves to is a
+        guess about the package layout."""
+        return forget_match(text)
+
+    def forgotten_goals(self):
+        """Everything you have told her to drop, as the text she had in mind."""
+        self._sync()
+        return [g["content"] for g in self.goals if g.get("outcome") == FORGOTTEN]
+
+    def forget_goal(self, text):
+        """Take something off her mind and keep it off. Returns the open goals
+        closed, which may be none.
+
+        Matching is loose by design: the reason you are typing /forget is that
+        she is circling, and a loop reworded is the same loop. With nothing
+        open to match, the instruction is still recorded, so the thought is
+        refused when it next comes up."""
+        self._sync()
+        text = _one_line(text)
+        wanted = text.lower()
+        hit = [g for g in self.open_goals()
+               if wanted in g["content"].lower() or _mostly_same(text, g["content"])]
+        for g in hit:
+            self._close(g, FORGOTTEN)
+        if not hit:
+            self.goals.append({"id": str(uuid.uuid4()), "key": wanted, "content": text,
+                               "status": "closed", "outcome": FORGOTTEN,
+                               "origin": "forgotten", "notes": [], "passes": 0,
+                               "stalls": 0, "opened": _now(), "touched": _now()})
+        self.tick("goal.forgotten", max(1, len(hit)))
+        self._save_goals()
+        return hit
 
     def open_goals(self):
         self._sync()
@@ -1259,7 +1570,8 @@ def goal_add(content):
                 "remember it, which settles it.")
     # No origin given: add_goal records whatever the agent's loop says she is
     # doing right now (conversation or thinking).
-    active_memory().add_goal(content)
+    if active_memory().add_goal(content) is None:
+        return "not that one: I have put it down for good."
     return "on my mind now"
 
 
@@ -1296,6 +1608,22 @@ def about_person(name, topic=None):
     return _soft_not_found("anyone called", str(name),
                            f"People you know something about: {known}." if known
                            else "You have not got to know anyone well enough yet.")
+
+
+@tool("What you have worked out about a subject over time, by name - canal locks, "
+      "abandoned places, how herons hunt. Use it when a subject you have thought about "
+      "before comes up and you want everything you concluded about it, not only the "
+      "piece you happen to remember.",
+      subject=P("string"))
+def about_subject(subject):
+    mem = active_memory()
+    found = mem.subject_note(subject)
+    if found and found.get("note"):
+        return f"{found['subject']}: {found['note']}"
+    known = ", ".join(s["subject"] for s in mem.subjects_known())
+    return _soft_not_found("anything worked out about", str(subject),
+                           f"Subjects you have notes on: {known}." if known
+                           else "You have not built up a note on any subject yet.")
 
 
 @tool("The last few dreams you remember.")

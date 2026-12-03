@@ -20,13 +20,13 @@ import subprocess
 
 from ..advisories import advised
 from ..backends import _is_python, _resolve_backend
-from ..core import (MAX_READ_BYTES, P, _closest_line_hint, _full_path, _read_source,
-                    _soft_not_found, _write_source, console, tool, ws)
+from ..core import (MAX_READ_BYTES, P, _changed_since_seen, _closest_line_hint, _full_path,
+                    _mark_seen, _read_source, _soft_not_found, _write_source, console, tool, ws)
 
 _PATH = P("string")
 _OPT_PATH = P("string", optional=True)
 _LANG = P("string", "Optional override, e.g. python, csharp, typescript", optional=True)
-_SCOPE = P("string", "Class name, for a method", optional=True)
+_SCOPE = P("string", "Class name, for a method; Outer.Inner for a nested class", optional=True)
 
 
 def _inside(full, root):
@@ -62,6 +62,7 @@ def read_file(path):
         content = f.read(MAX_READ_BYTES).decode("utf-8", errors="replace")
     if size > MAX_READ_BYTES:
         content += f"\n\n[TRUNCATED: file is {size} bytes, showing first {MAX_READ_BYTES}]"
+    _mark_seen(full)
     return content
 
 
@@ -69,6 +70,12 @@ def read_file(path):
       path=_PATH, content=P("string"))
 @advised
 def write_file(path, content):
+    # The symbol tools re-read the file on every call, so they always edit
+    # the current version. write_file replaces it wholesale from whatever the
+    # model remembers, so it is the one that can lose someone else's change.
+    if _changed_since_seen(path):
+        return (f"ERROR: {path} changed since you last read it (another agent or a person "
+                f"edited it). read_file it again and redo your change on the current version.")
     _write_source(path, content)
     return f"OK: wrote {len(content)} chars to {path}"
 
@@ -279,6 +286,8 @@ def list_backups():
         for line in reversed([l.strip() for l in f if l.strip()]):
             try:
                 entry = json.loads(line)
+                if entry.get("created"):
+                    continue   # a creation marker for checkpoint, nothing to restore
                 out.append(f"{entry['backup']}  ->  {entry['original']}")
             except (json.JSONDecodeError, KeyError):
                 continue
@@ -312,6 +321,58 @@ def restore_backup(name):
     except Exception as exc:
         return f"ERROR: {type(exc).__name__}: {exc}"
     return f"OK: restored {original} from {name}"
+
+
+def _manifest_entries():
+    manifest = ws().backup_manifest
+    if not os.path.exists(manifest):
+        return []
+    entries = []
+    with open(manifest, "r", encoding="utf-8") as f:
+        for line in f:
+            try:
+                entries.append(json.loads(line))
+            except json.JSONDecodeError:
+                entries.append({})   # keep the count right, so checkpoint numbers hold
+    return entries
+
+
+@tool("Group several edits into one change you can undo. Call without arguments before "
+      "a change that spans several edits or files: it returns a checkpoint number. If the "
+      "change turns out wrong, call again with rollback_to=that number to put every file "
+      "back as it was, and remove files created since.",
+      rollback_to=P("integer", "a number returned by an earlier checkpoint()", optional=True))
+# Not @advised: that looks for a path argument, and this tool has none.
+def checkpoint(rollback_to=None):
+    # Every write already leaves a backup in the manifest, in order. A
+    # checkpoint is just a position in that list; rolling back means, for
+    # each file touched after it, going back to its FIRST backup after it.
+    entries = _manifest_entries()
+    if rollback_to is None:
+        return f"OK: checkpoint {len(entries)}. Roll back with checkpoint(rollback_to={len(entries)})."
+    if not 0 <= rollback_to <= len(entries):
+        return f"ERROR: no checkpoint {rollback_to} (valid: 0 to {len(entries)})"
+    first = {}
+    for entry in entries[rollback_to:]:
+        if entry.get("original") and entry["original"] not in first:
+            first[entry["original"]] = entry
+    if not first:
+        return f"OK: nothing changed since checkpoint {rollback_to}"
+    done = []
+    for path, entry in first.items():
+        try:
+            if entry.get("created"):
+                full = _full_path(path, write=True)
+                if os.path.exists(full):
+                    os.remove(full)
+                done.append(f"{path}: removed (created after the checkpoint)")
+            else:
+                with open(os.path.join(ws().backup_dir, entry["backup"]), "r", encoding="utf-8") as f:
+                    _write_source(path, f.read())
+                done.append(f"{path}: restored")
+        except (OSError, ValueError, KeyError) as exc:
+            done.append(f"{path}: FAILED, {type(exc).__name__}: {exc}")
+    return f"OK: rolled back to checkpoint {rollback_to}\n" + "\n".join(done)
 
 
 # -- language-routed tools --------------------------------------------------
@@ -360,12 +421,61 @@ def remove_import(path, name, language=None):
     return _resolve_backend(path, language).remove_import(path, name)
 
 
-@tool("Rename every identifier occurrence in a file. Token-aware: strings and "
-      "comments are left alone. Prefer this over editing text by hand for renames.",
-      path=_PATH, old_name=P("string"), new_name=P("string"), language=_LANG)
+def _python_files(skip=None):
+    """Display paths of every .py file in the workdir, except `skip`."""
+    skip_real = _full_path(skip) if skip else None   # "./a.py" and "a.py" are one file
+    for real, shown in _walk_files(ws().workdir):
+        if real.endswith(".py") and real != skip_real:
+            yield shown
+
+
+def _rename_elsewhere(path, old_name, new_name, kind, owner, limit=20):
+    """Carry a rename into every other python file, where an import makes it
+    certain what the name refers to. Returns lines for the tool's result."""
+    from ..backends import _module_of
+    backend = _resolve_backend(path)
+    module = _module_of(ws().display(_full_path(path)))
+    renamed, unsure = [], []
+    for other in _python_files(skip=path):
+        try:
+            count, lines = backend.rename_in_importer(other, module, old_name, new_name,
+                                                      owner if kind == "class" else None)
+        except (SyntaxError, ValueError, OSError):
+            continue
+        if count:
+            renamed.append(f"{other} ({count})")
+        unsure += [f"{other}:{n}" for n in lines]
+    out = []
+    if renamed:
+        out.append("Also renamed in: " + ", ".join(renamed))
+    if unsure:
+        if len(unsure) > limit:
+            unsure = unsure[:limit] + [f"... and {len(unsure) - limit} more"]
+        out.append(f"NOT renamed in other files, object type unknown, check by hand: .{old_name} at "
+                   + ", ".join(unsure))
+    return out
+
+
+@tool("Rename an identifier, in this file and in every file that imports it. Token-aware: "
+      "strings and comments are left alone. Without scope, a name defined more than once in "
+      "the file is refused. With scope (a class) only that class's method is renamed. Uses "
+      "the tool cannot be sure about (obj.method where obj's type is unknown) are listed, "
+      "not changed.",
+      path=_PATH, old_name=P("string"), new_name=P("string"), scope=_SCOPE, language=_LANG)
 @advised
-def rename_symbol(path, old_name, new_name, language=None):
-    return _resolve_backend(path, language).rename_symbol(path, old_name, new_name)
+def rename_symbol(path, old_name, new_name, scope=None, language=None):
+    backend = _resolve_backend(path, language)
+    python = _is_python(path, language)
+    # Asked before the rename: afterwards the definition has the new name.
+    kind, owner = backend.owner_of(path, old_name, scope) if python else (None, None)
+    result = backend.rename_symbol(path, old_name, new_name, scope)
+    if result.startswith("OK") and kind and not path.startswith("@"):
+        # A file that parses after a rename said OK while callers in other
+        # files still used the old name. Where their import makes it certain
+        # what they mean, Python fixes them; only the uncertain ones go back.
+        result += "".join("\n" + line for line in
+                          _rename_elsewhere(path, old_name, new_name, kind, owner))
+    return result
 
 
 @tool("Remove a function, class, or method by name.",
@@ -376,11 +486,26 @@ def delete_symbol(path, name, scope=None, language=None):
 
 
 @tool("Find actual usages of a name (AST-aware), unlike search_files which matches "
-      "any text, comments included. Run this before rename_symbol or delete_symbol "
-      "on anything you did not just write yourself.",
+      "any text, comments included. path may be a file, or a folder ('.' for the whole "
+      "project). With scope, only that class's method or attribute. Run this before "
+      "rename_symbol or delete_symbol on anything you did not just write yourself.",
       path=_PATH, name=P("string"), scope=_SCOPE, language=_LANG)
 def find_references(path, name, scope=None, language=None):
-    return _resolve_backend(path, language).find_references(path, name, scope)
+    full = _full_path(path or ".")
+    if not os.path.isdir(full):
+        return _resolve_backend(path, language).find_references(path, name, scope)
+    found = []
+    for real, shown in _walk_files(full):
+        if not real.endswith(".py"):
+            continue
+        try:
+            result = _resolve_backend(shown).find_references(shown, name, scope)
+        except SyntaxError as exc:
+            found.append(f"{shown}: SKIPPED, does not parse (line {exc.lineno})")
+            continue
+        if not result.startswith("(no "):
+            found.append(result)
+    return "\n".join(found) if found else f"(no references to {name} found under {path})"
 
 
 # Deliberately not @advised: a pure read whose success also starts with OK.
@@ -388,6 +513,240 @@ def find_references(path, name, scope=None, language=None):
       path=_PATH, language=_LANG)
 def check_syntax(path, language=None):
     return _resolve_backend(path, language).check_syntax(path)
+
+
+# -- verification -----------------------------------------------------------
+#
+# Python reads the tool output and hands back one line per problem, so the
+# model never has to dig a failure out of a page of console text. The checks
+# that only read code run straight away; running the tests executes project
+# code, so that one asks first, the same way run_command does.
+
+VERIFY_CHECKS = ("syntax", "static", "types", "tests")
+MAX_DIAGNOSTICS = 40
+
+
+def _verify_syntax(files):
+    out = []
+    for real, shown in files:
+        try:
+            with open(real, "r", encoding="utf-8") as f:
+                compile(f.read(), shown, "exec")
+        except SyntaxError as exc:
+            out.append(f"{shown}:{exc.lineno}: [syntax] {exc.msg}")
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            out.append(f"{shown}: [syntax] could not read: {exc}")
+    return out
+
+
+def _verify_static(files):
+    try:
+        from pyflakes.api import check as pyflakes_check
+        from pyflakes.reporter import Reporter
+    except ImportError:
+        return ["[static] skipped: pyflakes is not installed (pip install pyflakes)"]
+    import io
+    out = []
+    for real, shown in files:
+        report = io.StringIO()
+        try:
+            with open(real, "r", encoding="utf-8") as f:
+                pyflakes_check(f.read(), shown, Reporter(report, io.StringIO()))
+        except (OSError, UnicodeDecodeError):
+            continue
+        for line in report.getvalue().splitlines():
+            # "file:line:col: message" -> "file:line: [static] message"
+            m = re.match(r"(.*?):(\d+):(?:\d+:)?\s*(.*)", line)
+            out.append(f"{m.group(1)}:{m.group(2)}: [static] {m.group(3)}" if m else f"[static] {line}")
+    return out
+
+
+def _verify_types(files):
+    try:
+        from mypy import api as mypy_api
+    except ImportError:
+        return ["[types] skipped: mypy is not installed (pip install mypy)"]
+    if not files:
+        return []
+    shown_for = {real: shown for real, shown in files}
+    stdout, _, _ = mypy_api.run([real for real, _ in files] + [
+        "--ignore-missing-imports", "--no-error-summary", "--hide-error-context",
+        "--no-color-output", "--no-pretty", "--cache-dir", os.devnull])
+    out = []
+    for line in stdout.splitlines():
+        m = re.match(r"(.*?):(\d+):(?:\d+:)?\s*error:\s*(.*)", line)
+        if m:
+            real = os.path.realpath(m.group(1))
+            out.append(f"{shown_for.get(real, m.group(1))}:{m.group(2)}: [types] {m.group(3)}")
+    return out
+
+
+def _verify_tests(root):
+    """Run the tests (after approval) and turn the output into one line per failure."""
+    import importlib.util
+    import sys
+    if importlib.util.find_spec("pytest"):
+        command = f'"{sys.executable}" -m pytest -q -rfE --tb=line -p no:cacheprovider'
+    else:
+        command = f'"{sys.executable}" -m unittest discover -q'
+    approve = console.approve or _ask_at_terminal
+    if not approve(command, root):
+        return ["[tests] DECLINED: user did not approve running the tests"]
+    try:
+        result = subprocess.run(command, shell=True, cwd=root, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        return ["[tests] ERROR: tests timed out after 300s"]
+    text = result.stdout + "\n" + result.stderr
+    if result.returncode == 0:
+        return []
+    if "pytest" in command and result.returncode == 5:
+        return ["[tests] no tests found"]
+    out = []
+    for line in text.splitlines():
+        # pytest:   FAILED tests/test_a.py::test_x - AssertionError: ...
+        # unittest: FAIL: test_x (test_a.TestA)
+        m = re.match(r"(FAILED|ERROR)\s+(\S+?)(?:\s+-\s+(.*))?$", line) or \
+            re.match(r"(FAIL|ERROR):\s+(.*)$", line)
+        if m:
+            out.append(f"[tests] {m.group(1)} {m.group(2)}" + (f": {m.group(3)}" if m.lastindex >= 3 and m.group(3) else ""))
+    if not out:
+        # Something failed that we could not parse (a collection error, a
+        # crash). Better the tail of it than a bare "failed".
+        tail = [l for l in text.splitlines() if l.strip()][-15:]
+        out = [f"[tests] exit code {result.returncode}, output ends with:"] + ["  " + l for l in tail]
+    return out
+
+
+@tool("Check the project and get back one line per problem, not raw console output. "
+      "checks: syntax (parses), static (pyflakes: undefined names, unused imports), types "
+      "(mypy), tests (pytest or unittest; runs code, so it asks for approval first). "
+      "Default: syntax and static. Run it after finishing a logical change, not only "
+      "check_syntax after each edit.",
+      path=_OPT_PATH,
+      checks=P("array", "subset of: " + ", ".join(VERIFY_CHECKS), optional=True,
+               items={"type": "string", "enum": list(VERIFY_CHECKS)}))
+def verify_project(path=".", checks=None):
+    root = _full_path(path or ".")
+    if not os.path.exists(root):
+        return f"ERROR: {path} does not exist"
+    if isinstance(checks, str):   # small models often send "syntax,tests" instead of a list
+        checks = [c.strip() for c in checks.split(",") if c.strip()]
+    checks = list(checks or ["syntax", "static"])
+    unknown = [c for c in checks if c not in VERIFY_CHECKS]
+    if unknown:
+        return f"ERROR: unknown check(s) {', '.join(unknown)}. Valid: {', '.join(VERIFY_CHECKS)}"
+    if os.path.isfile(root):
+        files = [(root, ws().display(root))] if root.endswith(".py") else []
+        test_root = os.path.dirname(root)
+    else:
+        files = [(r, s) for r, s in _walk_files(root) if r.endswith(".py")]
+        test_root = root
+
+    problems, counts = [], {}
+    for name in checks:
+        found = {"syntax": lambda: _verify_syntax(files),
+                 "static": lambda: _verify_static(files),
+                 "types": lambda: _verify_types(files),
+                 "tests": lambda: _verify_tests(test_root)}[name]()
+        # A skipped or declined check is reported, but is not a problem in the code.
+        real = [p for p in found if "skipped:" not in p and "DECLINED" not in p and "no tests found" not in p]
+        counts[name] = len(real)
+        problems += found
+
+    total = sum(counts.values())
+    summary = ", ".join(f"{k} {v}" for k, v in counts.items())
+    head = (f"OK: no problems in {len(files)} file(s) ({summary})" if total == 0
+            else f"FAIL: {total} problem(s) in {len(files)} file(s) ({summary})")
+    if len(problems) > MAX_DIAGNOSTICS:
+        problems = problems[:MAX_DIAGNOSTICS] + [f"... and {len(problems) - MAX_DIAGNOSTICS} more"]
+    return "\n".join([head] + problems)
+
+
+# -- project overview -------------------------------------------------------
+
+def _module_name(shown):
+    """'pkg/sub/mod.py' -> 'pkg.sub.mod', 'pkg/__init__.py' -> 'pkg'."""
+    name = shown[:-3].replace("/", ".")
+    return name[:-9] if name.endswith(".__init__") else name
+
+
+@tool("A compact overview of the project, so you do not have to explore it file by "
+      "file: entry points, tests, dependencies, which files import which, and each "
+      "file's public classes and functions. Call it once at the start of a task.",
+      path=_OPT_PATH)
+def inspect_project(path="."):
+    root = _full_path(path or ".")
+    if not os.path.isdir(root):
+        return f"ERROR: {path} is not a folder"
+    files = sorted(((r, s) for r, s in _walk_files(root) if r.endswith(".py")), key=lambda x: x[1])
+    if not files:
+        return f"(no python files under {path})"
+
+    modules = {_module_name(s): s for _, s in files}
+    entry, tests, broken, total_lines = [], [], [], 0
+    imports_of, public_of = {}, {}
+    for real, shown in files:
+        try:
+            with open(real, "r", encoding="utf-8") as f:
+                source = f.read()
+            tree = ast.parse(source)
+        except (OSError, UnicodeDecodeError, SyntaxError):
+            broken.append(shown)
+            continue
+        total_lines += source.count("\n") + 1
+        base = os.path.basename(shown)
+        if base.startswith("test_") or base.endswith("_test.py") or "/tests/" in f"/{shown}":
+            tests.append(shown)
+        uses = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.If) and "__name__" in ast.dump(node.test) and "__main__" in ast.dump(node.test):
+                entry.append(shown)
+            if isinstance(node, ast.Import):
+                uses.update(a.name for a in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                uses.add(node.module)
+        # Only imports that land on a file of this project; the rest are libraries.
+        imports_of[shown] = sorted(m for m in uses if m in modules or m.split(".")[0] in modules)
+        names = []
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
+                methods = [c.name for c in node.body if isinstance(c, (ast.FunctionDef, ast.AsyncFunctionDef))
+                           and not c.name.startswith("_")]
+                names.append(f"class {node.name}" + (f"({', '.join(methods[:8])}{', ...' if len(methods) > 8 else ''})"
+                                                     if methods else ""))
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith("_"):
+                names.append(node.name)
+        public_of[shown] = names
+
+    out = [f"{len(files)} python file(s), about {total_lines} lines"]
+    out.append("Entry points: " + (", ".join(sorted(set(entry))) or "(none found)"))
+    out.append("Tests: " + (", ".join(tests) if tests else "(none found)"))
+    for dep_file in ("requirements.txt", "pyproject.toml", "setup.py"):
+        if os.path.isfile(os.path.join(root, dep_file)):
+            if dep_file == "requirements.txt":
+                with open(os.path.join(root, dep_file), "r", encoding="utf-8", errors="replace") as f:
+                    deps = [l.strip() for l in f if l.strip() and not l.startswith("#")]
+                out.append("Dependencies (requirements.txt): " + (", ".join(deps) or "(empty)"))
+            else:
+                out.append(f"Dependencies: see {dep_file}")
+    if broken:
+        out.append("Does not parse: " + ", ".join(broken))
+    out.append("")
+    out.append("Files (imports from this project -> public names):")
+    for i, (_, shown) in enumerate(files):
+        if i >= 60:
+            out.append(f"... and {len(files) - 60} more files")
+            break
+        if shown in broken:
+            continue
+        line = f"  {shown}"
+        if imports_of.get(shown):
+            line += f"  [uses {', '.join(imports_of[shown])}]"
+        names = public_of.get(shown) or []
+        if names:
+            line += ": " + "; ".join(names[:12]) + ("; ..." if len(names) > 12 else "")
+        out.append(line)
+    return "\n".join(out)
 
 
 # -- the "list" meta-tool: five listings behind one enum ---------------------
@@ -416,3 +775,4 @@ def list_things(target, path=None, language=None):
     if fn is None:
         return f"ERROR: unknown list target '{target}'. Valid targets: {', '.join(sorted(LIST_TARGETS))}."
     return fn(path, language)
+

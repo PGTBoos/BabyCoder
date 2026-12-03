@@ -33,7 +33,8 @@ from .toolsets import (AGENT_ARCHITECT, AGENT_CODER, AGENT_DESIGNER, AGENT_GRANT
                        MEMORY_TOOLS, READONLY_CODE_TOOLS, REGISTRY, RESEARCH_TOOLS, TODO_TOOLS,
                        TOOL_BY_NAME, TOOLS, TOOLSETS, ToolBox, Toolset, coding, dreams, guidance,
                        help_tool, memory, planner, reading, research)
-from .tools.memory import DREAM_KEEP, MAX_GOALS, MAX_MEMORIES, MemorySystem, active_memory
+from .tools.memory import (DREAM_KEEP, MAX_ASKS, MAX_GOALS, MAX_MEMORIES, MemorySystem,
+                           active_memory)
 
 
 def reset_model_probe(result=None):

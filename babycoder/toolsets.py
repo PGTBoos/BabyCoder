@@ -64,13 +64,17 @@ coding = Toolset(
     _c.replace_in_project, _c.read_symbol, _c.update_symbol, _c.insert_symbol, _c.delete_symbol,
     _c.rename_symbol, _c.find_references, _c.add_import, _c.remove_import, _c.check_syntax,
     _c.format_file, _c.add_dependency, _c.lookup_symbol_docs, _c.restore_backup, _c.run_command,
-    usage="Look at what is there before you change it, change one thing at a time, and run "
-          "check_syntax after an edit rather than assuming it worked.")
+    _c.checkpoint, _c.verify_project, _c.inspect_project,
+    usage="Start a task with inspect_project rather than exploring file by file. Look at what "
+          "is there before you change it, change one thing at a time, and run check_syntax "
+          "after an edit rather than assuming it worked. Before a change that spans several "
+          "edits, take a checkpoint; when it is done, run verify_project, and roll back to the "
+          "checkpoint if it made things worse.")
 
 reading = Toolset(
     "reading", "Looking at code without touching it.",
     _c.read_file, _c.list_things, _c.search_files, _c.read_symbol, _c.find_references,
-    _c.lookup_symbol_docs)
+    _c.lookup_symbol_docs, _c.inspect_project)
 
 planner = Toolset(
     "planner", "The shared todo board, the handoff between architect and coder.",
@@ -96,13 +100,15 @@ memory = Toolset(
     "memory", "Long-term memory and what is on your mind.",
     _m.memory_count, _m.memory_at, _m.memory_recent, _m.memory_oldest, _m.memory_random,
     _m.memory_find, _m.remember, _m.consolidate, _m.goals_list, _m.goal_add, _m.goal_close,
-    _m.dreams_recent, _m.about_person,
+    _m.dreams_recent, _m.about_person, _m.about_subject,
     usage="Look before you answer something you may already have been told. Reach for "
           "memory_oldest and memory_random as well as recent. Keep what you would want to know "
           "next time, not what you can work out again. Put something on your mind with goal_add, "
           "and let it go with goal_close once it is answered or stops mattering. about_person is "
           "for people you have talked to: what they have told you about themselves, which no "
-          "lookup anywhere could have told you.")
+          "lookup anywhere could have told you. about_subject is for a subject you have "
+          "thought about before: everything you concluded about it, gathered up, rather than "
+          "the one piece of it you happen to remember right now.")
 
 dreams = Toolset(
     "dreams", "Dreaming and tidying memory.",
@@ -267,3 +273,4 @@ def _assert_grants_are_real():
 
 
 _assert_grants_are_real()
+

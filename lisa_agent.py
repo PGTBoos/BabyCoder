@@ -41,6 +41,7 @@ import random
 import re
 import sys
 import time
+import traceback
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -1275,7 +1276,8 @@ def wonder_from_memory(chat) -> str:
         store.add_ask(question, origin="wandering over what she remembers")
         chat.write(f"\n  ~ something I'd like to ask them: {question}")
         return f"holding a question for them: {question}"
-    store.add_goal(question, origin="memory")
+    if store.add_goal(question, origin="memory") is None:
+        return f"told to forget that one: {question}"
     chat.write(f"\n  ~ I keep coming back to: {question}")
     return f"wondering: {question}"
 
@@ -1413,7 +1415,8 @@ def wonder_after(stories, chat):
         store.add_ask(question, origin="a dream she had")
         chat.write(paint(f"  ~ woke up wanting to ask them: {question}", Colors.DREAM))
         return f"woke up holding a question for them: {question}"
-    store.add_goal(question, origin="dream")
+    if store.add_goal(question, origin="dream") is None:
+        return f"woke up on something she was told to forget: {question}"
     chat.write(paint(f"  ~ woke up wondering: {question}", Colors.DREAM))
     return f"woke up wondering: {question}"
 
@@ -1891,7 +1894,8 @@ def _speak(said: str, notes: str, held=None) -> str:
         noted = f"What you just checked, for yourself:\n{notes}\n\n"
     return ask_model(
         recent_block() + noted + held_block(held)
-        + f"{talking_to_you()} just said:\n{said}\n\nSay your reply now, plainly, in your own words.",
+        + f"{talking_to_you()} just said:\n{said}\n\nSay your reply now, plainly, in your own "
+        "words. Only your own turn: no name in front of it, and do not write their next line.",
         grounded_voice(said), max_tokens=REPLY_TOKENS, temperature=CHARACTER_TEMPERATURE, verbose=False)
 
 
@@ -2005,6 +2009,11 @@ def speak_up(thought: str, got_to: str, chat) -> bool:
     if (not answer or model_unreachable(answer) or answer.startswith("NOTFOUND:")
             or answer.upper().strip(" .!\"'") == "NOTHING"):
         return False
+    # Her own turn only. Before the repeat check below, or an echoed prompt
+    # makes two answers look like two different things.
+    answer = _own_words(answer)
+    if not answer:
+        return False
 
     # Not the same thing again. She told Peter "did we really meet at the
     # university bookstore..." four times in ten minutes.
@@ -2022,12 +2031,49 @@ def speak_up(thought: str, got_to: str, chat) -> bool:
 # included. Everything from the first line in someone else's voice is cut.
 OTHER_SPEAKER = re.compile(r"\n\s*[^\n:]{1,40}:\s")
 
+# "Lisa:" in front of her own line, however many times a model writes one.
+# Seen doubled - "Lisa: Lisa: Sounds exciting" - because the cleanup stripped
+# one and chat.write puts another in front at the print.
+OWN_NAME = re.compile(r"^\s*(?:Lisa\s*:\s*)+", re.IGNORECASE)
+
+# The prompt frame, coming back out inside her answer.
+#
+# _speak and continue_talking both end with the frame and then an instruction
+# line, and a model that reads the prompt as a document to continue writes
+# that tail out again and answers a second time. What reached the screen was
+# her reply, then "Peter, who is talking to you, just said: ...", then "Say
+# your reply now", then the same reply again.
+#
+# Matched on the frame's own words rather than left to OTHER_SPEAKER. That
+# pattern does catch "Peter, who is talking to you, just said:" - but with 39
+# of its 40 allowed characters, so any name longer than Peter would slip past
+# it and the cut would silently stop working.
+ECHOED_FRAME = re.compile(
+    r"^[\s*_>]*(?:.{0,80}\bjust said\s*:|Say your reply now\b|"
+    r"Carry on from what you said last\b|They have gone quiet\b)",
+    re.IGNORECASE | re.MULTILINE)
+
 
 def _own_words(answer: str) -> str:
-    """Just her line: no "Lisa:" in front, nothing put in the other person's
-    mouth after it."""
-    answer = re.sub(r"^\s*Lisa\s*:\s*", "", answer.strip())
-    return OTHER_SPEAKER.split(answer)[0].strip()
+    """Just her line: no "Lisa:" in front of it however often the model put
+    one there, nothing put in the other person's mouth after it, and nothing
+    from the point where it started writing out its own prompt again.
+
+    An answer that starts with the frame is nothing but the echo - she said
+    no words of her own before it - so it comes back empty and the caller
+    falls back to "I lost the thread of that", which is a recoverable thing
+    to say. Printing the prompt instead is the failure this whole function
+    exists to stop.
+    """
+    answer = OWN_NAME.sub("", answer.strip())
+    cut = len(answer)
+    frame = ECHOED_FRAME.search(answer)
+    if frame:
+        cut = frame.start()
+    other = OTHER_SPEAKER.search(answer)
+    if other:
+        cut = min(cut, other.start())
+    return answer[:cut].strip()
 
 
 def continue_talking(chat) -> str:
@@ -2161,6 +2207,19 @@ def reply_to(said: str, chat) -> bool:
     if gave_no_answer(answer) or answer.startswith("NOTFOUND:"):
         answer = "I lost the thread of that. Say it again?"
 
+    # Her turn only. Cleaned here rather than at the print, because the stored
+    # copy is the expensive half: an echoed prompt goes into RECENT and comes
+    # back in the next prompt as an example of how she talks, which makes the
+    # next echo likelier, and seed_recent() reads it again after a restart.
+    overran = answer.strip()
+    answer = _own_words(answer) or "I lost the thread of that. Say it again?"
+    cut = len(overran) - len(answer)
+    if SHOW_TOOLS == "all" and cut > 40:
+        # Said out loud. A silent cut looks fine on screen and tells you
+        # nothing about how often the model is overrunning its turn.
+        chat.write(paint(f"  ~ (cut {cut} characters she wrote past her own turn)",
+                         Colors.DIM))
+
     chat.write(f"\nLisa: {plain(answer)}\n")
     store.add_memory(f"{speaker()} said: {said}", ["conversation"])
     store.add_memory(*with_reading(f"I said: {answer[:300]}", ["conversation"]),
@@ -2250,6 +2309,71 @@ def inject_memory(text: str, chat) -> None:
     chat.write(paint(f"  injected memory [{m['id']}] {shown}: {content[:90]}", Colors.DIM))
 
 
+def forget_thought(text: str, chat) -> None:
+    """Take something off her mind and keep it off. The counterpart to /goal:
+    /goal puts a thought in, /forget takes one out and stops the next wander
+    setting it again from the same memories.
+
+    Bare, it lists what is on her mind, numbered the way /mind numbers it, and
+    a number takes that one whole. Picking which words of a question are the
+    distinctive ones is the hard part of typing this while watching her, and
+    the number makes it somebody else's problem. Words still work when what
+    you want to stop is a shape of question rather than the one in front of
+    you."""
+    store = active_memory()
+    # lisa_agent.py and memory.py have to be replaced together: the refusal
+    # that makes /forget stick lives in add_goal, over there. Said plainly,
+    # because the alternative is an AttributeError three lines down.
+    if not hasattr(store, "forget_goal"):
+        chat.write(paint("  /forget needs the memory.py that goes with this lisa_agent.py - "
+                         "this store has no forget_goal, so the two are out of step", Colors.DIM))
+        return
+    text = _one_line(text)
+    goals = store.open_goals()
+
+    if not text:
+        if not goals:
+            chat.write(paint("  nothing on her mind to forget", Colors.DIM))
+            return
+        chat.write(paint("  on her mind now:\n"
+                         + "\n".join(f"    [{i}] {g['content']}" for i, g in enumerate(goals)),
+                         Colors.DIM))
+        chat.write(paint("  /forget <number>, or /forget <a few words of it>", Colors.DIM))
+        return
+
+    if text.isdigit():
+        try:
+            text = goals[int(text)]["content"]
+        except IndexError:
+            chat.write(paint(f"  no goal [{text}] - there are {len(goals)}, "
+                             "numbered from 0 (/forget on its own lists them)", Colors.DIM))
+            return
+    elif len(text) < 4:
+        chat.write(paint("  usage: /forget <number> | <a few words of the thought>", Colors.DIM))
+        return
+
+    closed = store.forget_goal(text)
+    # Out of the in-run list as well, or a goal closed mid-cycle could be
+    # offered again before anything rereads goals.md.
+    for g in closed:
+        ASKED_LATELY.append(g["content"])
+    store.save()
+    if closed:
+        chat.write(paint("  off her mind, and she will not take it up again:\n"
+                         + "\n".join(f"    {g['content']}" for g in closed), Colors.DIM))
+    else:
+        chat.write(paint("  nothing on her mind matches that, but she will refuse it "
+                         f"if it comes up: {text}", Colors.DIM))
+    # What the refusal will actually compare against, said out loud. A /forget
+    # given two common words catches far more than you meant, and the only
+    # other sign of it is goal.refused_forgotten climbing in tally.md while
+    # nothing new ever reaches her mind.
+    words = store.forget_words(text)
+    if words:
+        chat.write(paint("  from now on she refuses questions mostly about: "
+                         + ", ".join(words), Colors.DIM))
+
+
 def handle_command(line: str, chat) -> bool:
     """Returns False when she should stop."""
     store = active_memory()
@@ -2267,6 +2391,10 @@ def handle_command(line: str, chat) -> bool:
         return True
     if command.split(" ")[0] in ("/ask", "/injectask"):
         inject_ask(line.partition(" ")[2], chat)
+        chat.reprompt()
+        return True
+    if command.split(" ")[0] in ("/forget", "/unthink"):
+        forget_thought(line.partition(" ")[2], chat)
         chat.reprompt()
         return True
 
@@ -2374,7 +2502,9 @@ def handle_command(line: str, chat) -> bool:
                    "  /goSleep       end stay-awake and go to sleep now\n"
                    "  /goal <text>   put something on her mind, as if she thought of it\n"
                    "  /mem <text>    put something in her memory, as if she lived it\n"
-                   "  /ask <text>    give her a question to hold for you\n")
+                   "  /ask <text>    give her a question to hold for you\n"
+                   "  /forget         list what is on her mind, numbered\n"
+                   "  /forget <n|text> take one off her mind, for good\n")
     chat.reprompt()
     return True
 
@@ -2403,6 +2533,7 @@ def main_loop(chat=None) -> None:
     chat.write("       /goal <text>  /mem <text>   put a thought or a memory in her head")
     chat.write("       /stayAwake  /goSleep         stay up and keep talking / sleep now")
     chat.write("       /ask <text>                   give her a question to hold for you")
+    chat.write("       /forget [n|text]              list what is on her mind / forget one")
     if getattr(chat, "char_mode", True) is False:
         chat.write("       (no keystroke detection here - she may print while you type)")
     chat.write("")
@@ -2422,7 +2553,23 @@ def main_loop(chat=None) -> None:
             _last_input = time.time()
             store.wake_cycles = 0
             if line.startswith("/"):
-                if not handle_command(line, chat):
+                # A mistyped or broken command must not be able to end a run
+                # meant to last days. Printed rather than swallowed, which is
+                # the choice check_invariants makes for the same reason: a
+                # thing to see, not a reason to kill her. Only /quit stops
+                # her, and only by returning False.
+                try:
+                    keep_going = handle_command(line, chat)
+                except Exception as broke:
+                    where = traceback.extract_tb(broke.__traceback__)[-1]
+                    chat.write(paint(
+                        f"  [COMMAND FAILED] {type(broke).__name__}: {broke}\n"
+                        f"                   at {Path(where.filename).name}:{where.lineno}"
+                        f"  {(where.line or '').strip()[:90]}", Colors.DIM))
+                    active_memory().tick("command.failed")
+                    chat.reprompt()
+                    keep_going = True
+                if not keep_going:
                     chat.stop()
                     return
             else:

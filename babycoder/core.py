@@ -17,6 +17,7 @@ can import from it without a cycle.
 import contextlib
 import difflib
 import functools
+import hashlib
 import json
 import os
 import re
@@ -153,6 +154,12 @@ class Workspace:
         # to her personally); everyone else shares thinking_guide.md.
         own_guide = os.path.join(SCRIPT_DIR, f"{name}_thinking_guide.md")
         self.guide_path = own_guide if os.path.exists(own_guide) else os.path.join(SCRIPT_DIR, "thinking_guide.md")
+        # real path -> hash of the file as this agent last read whole
+        # (read_file) or wrote it. Searches and symbol reads do not count:
+        # the model never saw the whole file through those.
+        # write_file checks it, so a file someone else changed in between is
+        # not overwritten with a version based on what it used to say.
+        self.seen = {}
         self.read_roots = {}
         for label, other in (read_roots or {}).items():
             folder = self.folder_for(other)
@@ -332,6 +339,27 @@ def _backup(path):
         f.write(json.dumps({"backup": backup_name, "original": path}) + "\n")
 
 
+def _file_hash(full):
+    with open(full, "rb") as f:
+        return hashlib.sha1(f.read()).hexdigest()
+
+
+def _mark_seen(full):
+    """Remember the file as it is now, as the version this agent knows."""
+    try:
+        ws().seen[full] = _file_hash(full)
+    except OSError:
+        pass
+
+
+def _changed_since_seen(path):
+    """True if this agent read or wrote the file before, and it is no longer
+    what it was then. A file never seen is not stale, just new to us."""
+    full = _full_path(path)
+    known = ws().seen.get(full)
+    return known is not None and os.path.isfile(full) and _file_hash(full) != known
+
+
 def _read_source(path):
     full = _full_path(path)
     if not os.path.exists(full):
@@ -342,10 +370,31 @@ def _read_source(path):
 
 def _write_source(path, content):
     full = _full_path(path, write=True)
-    _backup(path)
-    os.makedirs(os.path.dirname(full) or ws().workdir, exist_ok=True)
-    with open(full, "w", encoding="utf-8") as f:
-        f.write(content)
+    if os.path.isfile(full):
+        _backup(path)
+    else:
+        # Nothing to back up, but a rollback has to know this file did not
+        # exist before, so it can remove it instead of restoring it.
+        w = ws()
+        os.makedirs(w.backup_dir, exist_ok=True)
+        with open(w.backup_manifest, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"backup": None, "original": path, "created": True}) + "\n")
+    folder = os.path.dirname(full) or ws().workdir
+    os.makedirs(folder, exist_ok=True)
+    # Write next to the target, then swap it in. A crash or a full disk
+    # halfway through leaves the old file intact instead of half a new one.
+    # The dot prefix keeps the temp file out of listings and searches.
+    tmp = os.path.join(folder, f".{os.path.basename(full)}.{os.getpid()}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(content)
+        if os.path.exists(full):
+            shutil.copymode(full, tmp)
+        os.replace(tmp, full)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    _mark_seen(full)
 
 
 def _match_indent(code, indent):
@@ -402,3 +451,4 @@ def _soft_not_found(subject, target, hint):
         f"NOTFOUND: {subject} '{target}' was not found. {hint} This is a soft result, not "
         "necessarily a mistake, so if it wasn't a typo it's fine to move on to the rest of "
         "the task rather than treating it as a failure.".split())
+
