@@ -37,6 +37,7 @@ Run:
 """
 
 import json
+import math
 import random
 import re
 import sys
@@ -46,11 +47,12 @@ from collections import deque
 from datetime import datetime
 from pathlib import Path
 
-from babycoder import (AGENT_LISA_AWAKE, CHARACTER_TEMPERATURE, MAX_GOALS, MAX_MEMORIES,
-                       active_memory, ask_model, configure_workspace, gave_no_answer,
+from babycoder import (AGENT_LISA_AWAKE, CHARACTER_TEMPERATURE, INTERRUPTED_NOTFOUND, MAX_GOALS,
+                       MAX_MEMORIES, active_memory, ask_model, configure_workspace, gave_no_answer,
                        model_unreachable, run_agent, set_console, settings, was_interrupted)
 from babycoder import memory, dreams, research, guidance
 from babycoder.tools.dreams import about_machinery, unanswerable_about_self
+from babycoder.tools.memory import kind_of, subject_tag, subjects_of
 from agent_common import ChatInput, Colors, enable_color, ensure_utf8_console, paint, plain
 
 
@@ -324,14 +326,18 @@ def hour_flavour() -> str:
     """Time of day, as a plain fact. It says nothing about how she feels:
     "It is late and she is drowsy" made every reply after 22:00 about heavy
     eyes, and became her explanation for anything she could not place."""
-    hour = datetime.now().hour
+    now = datetime.now()
+    hour = now.hour
+    # The date as well. Without it she could read about something and have
+    # no way to tell whether it was last week or ten years ago.
+    today = f"{now.strftime('%A')} {now.day} {now.strftime('%B %Y')}"
     if 22 <= hour or hour < 6:
-        return "It is late in the evening."
+        return f"It is {today}, late in the evening."
     if 6 <= hour < 12:
-        return "It is morning."
+        return f"It is {today}, in the morning."
     if 12 <= hour < 18:
-        return "It is afternoon."
-    return "It is evening."
+        return f"It is {today}, in the afternoon."
+    return f"It is {today}, in the evening."
 
 
 # How her day feels. When she actually sleeps is still the cycle counter's
@@ -407,6 +413,34 @@ def voice(extra: str = "") -> str:
     return persona() + (f"\n{mood}\n" if mood else "") + (extra or "")
 
 
+# Asleep, she is the same person doing a different thing. Not a second
+# persona: a dream told by someone else is not her dream. The same identity,
+# with the rules that are about waking speech set aside for the dream itself.
+#
+# Two of them work against dreaming outright. "Never invent or fill gaps in
+# her past" is exactly what a dream does, so a model holding to it either
+# retold the day or wrote a dream it then hedged. And "say you cannot
+# remember" has no meaning inside one. The mood line goes too: "she is ready
+# to sleep" is what she was, not what she is.
+#
+# What is lifted is lifted for the dream only. Nothing dreamt becomes a
+# memory - that is enforced in code (the kinds table, DREAMT_TAG), not here -
+# and the frame says so, so she wakes knowing it.
+ASLEEP = """
+She is asleep now, and dreaming. Nothing here is said to anyone.
+In a dream, and only in a dream, things happen that never happened: people,
+places and memories mix, change and turn up where they do not belong. That is
+not inventing her past - a dream is not her past, and she knows it when she
+wakes. The rules about checking her memory and not filling gaps are for when
+she is awake and talking; they do not apply to the dream itself.
+"""
+
+
+def sleep_voice() -> str:
+    """Her system prompt while she dreams: who she is, asleep."""
+    return persona() + "\n" + ASLEEP.strip() + "\n"
+
+
 # =============================================================================
 # Who she is - the memories she started with
 # =============================================================================
@@ -447,8 +481,160 @@ DREAMT_TAG = "dreamt"
 DREAM_MARKER = "This was about a dream. Nothing in it happened."
 
 # One she ran out of passes on (MAX_PASSES) is kept too, but lower: it is
-# where she got to, not something she worked out.
+# where she got to, not something she worked out. Tagged as well, because
+# the weight alone never reached a prompt: known_about offered it as settled
+# knowledge, and a subject note would have folded it in as a fact.
 UNSETTLED_LESSON_WEIGHT = 65
+UNSETTLED_TAG = "unsettled"
+
+# =============================================================================
+# What she knows about a subject, as it grows
+#
+# A lesson is one answer to one question. Without anything above it, a year of
+# them is a year of separate answers: she can meet one again when a word
+# matches, but nothing ever puts three of them about herons side by side, and
+# a later conclusion that contradicts an earlier one just sits next to it.
+#
+# So a night files each new lesson under a subject (one or two, when it truly
+# joins two), and rewrites the note on any subject that gained something. The
+# rewrite starts from the note as it stood, not from scratch: the note is
+# where her understanding lives once the lessons behind it have been thinned,
+# and a newer conclusion that changes an older one is said as a change. That
+# change is the closest thing here to her changing her mind, so it is kept as
+# a lesson of its own and counted (subject.changed_mind in tally.md).
+#
+# Unlike a person, a subject is NOT always in front of her: only its name is,
+# and the note comes back through known_about when the subject comes up, or
+# about_subject when she asks.
+# =============================================================================
+
+SORTED_TAG = "sorted"           # a lesson the subject sorter has looked at
+LESSONS_PER_NIGHT = 30          # lessons filed per night, oldest first
+NEW_PER_REWRITE = 12            # new lessons folded into one note per night
+SUBJECTS_SHOWN = 12             # subject names in front of her
+SUBJECT_NOTE_CHARS = 1500
+SUBJECTS_BEFORE_TIDY = 8        # subjects before a night tries folding two
+
+# =============================================================================
+# What she cares about: valence, counted rather than asked for
+#
+# Nothing used to say which subjects matter to her: every subject weighed the
+# same, and her wandering picked one at random. Asking the model how much she
+# cares would only give back whatever the prompt implies. So it is counted,
+# in Python, from what she has actually done - which is the only honest
+# source for "what she cares about" there is:
+#
+#   curiosity    questions on it still open: parked conclusions not yet
+#                revisited, and goals on her mind that came from it
+#   growth       what moved lately: new conclusions in the last RECENT_DAYS,
+#                a change of mind counting double
+#   familiarity  how many conclusions she has reached on it, ever
+#
+# pull combines them. It is recomputed from her memories every time and
+# stored nowhere, so it cannot drift from what is there: thin a lesson and
+# the pull it carried goes with it. It steers where her mind wanders and the
+# order her subjects are shown in, and the sleep log writes it down each
+# night, so you can watch her interests form and fade.
+# =============================================================================
+
+RECENT_DAYS = 7
+CHANGED_MIND = "I changed my mind about"
+
+# Tags the bookkeeping owns (memory.RESERVED_TAGS keeps them from the model):
+REVISITED_TAG = "revisited"     # a parked conclusion already reopened once
+TO_TELL_TAG = "to_tell"         # a change of mind she has not told anyone yet
+TOLD_TAG = "told"               # ... and one she has
+
+# How often an empty mind tests something she believes instead of wandering:
+# at most once per waking stretch, and then only on this share of them.
+CHALLENGE_CHANCE = 0.5
+CHALLENGE_MIN_LESSONS = 2       # a subject needs this much behind it first
+
+# Someone typed within this long: they are around to be told things.
+PRESENT_SECONDS = 30 * 60
+# Gone longer than this, and she is told when she last talked with them.
+AWAY_SECONDS = 2 * 3600
+
+
+def _age_days(m, now=None) -> float:
+    try:
+        return ((now or datetime.now()) - datetime.fromisoformat(m["when"])).total_seconds() / 86400
+    except (ValueError, TypeError, KeyError):
+        return float("inf")
+
+
+def goal_subject(goal) -> str:
+    """The subject a goal came from, for goals the driver set about one:
+    origin "challenge:herons" or "revisit:herons". "" for any other goal."""
+    origin = str(goal.get("origin") or "")
+    kind, _, subject = origin.partition(":")
+    return subject.strip() if kind in ("challenge", "revisit") else ""
+
+
+def valence(store) -> dict:
+    """subject -> {curiosity, growth, familiarity, pull}. See above."""
+    now = datetime.now()
+    out = {name: dict(curiosity=0, growth=0, familiarity=0) for name in subject_notes(store)}
+    for m in store.memories:
+        if kind_of(m) != "lesson":
+            continue
+        for s in subjects_of(m):
+            v = out.setdefault(s, dict(curiosity=0, growth=0, familiarity=0))
+            v["familiarity"] += 1
+            if UNSETTLED_TAG in m["tags"] and REVISITED_TAG not in m["tags"]:
+                v["curiosity"] += 1
+            if _age_days(m, now) <= RECENT_DAYS:
+                v["growth"] += 2 if CHANGED_MIND in m["content"] else 1
+    for g in store.open_goals():
+        s = goal_subject(g)
+        if s in out:
+            out[s]["curiosity"] += 1
+    for v in out.values():
+        # Curiosity leads: an open question pulls harder than a settled pile.
+        # Familiarity only on a log scale, or the oldest subject would win
+        # for ever just by being oldest.
+        v["pull"] = round(1 + 2 * v["curiosity"] + v["growth"] + math.log1p(v["familiarity"]), 1)
+    return out
+
+
+def describe_valence(store, limit: int = 6) -> str:
+    """One line for the sleep log: her subjects by pull, strongest first."""
+    v = valence(store)
+    if not v:
+        return "pull: no subjects yet"
+    top = sorted(v.items(), key=lambda kv: -kv[1]["pull"])[:limit]
+    return "pull: " + "; ".join(
+        f"{name} {d['pull']} (c{d['curiosity']} g{d['growth']} f{d['familiarity']})"
+        for name, d in top)
+
+
+def last_talked(store) -> str:
+    """When someone last said something to her, as a phrase, or "" when it
+    was recently enough not to be worth saying. Any speaker: SPEAKER is not
+    kept across a restart, and the gap is what matters, not the name on it.
+
+    Before this, three minutes away and three days away looked the same to
+    her. Read from memory, so it holds across restarts."""
+    for m in reversed(store.memories):
+        if "conversation" not in m["tags"] or m["content"].startswith("I said: "):
+            continue
+        if not SAID_BY.match(m["content"]):
+            continue
+        try:
+            then = datetime.fromisoformat(m["when"])
+        except (ValueError, TypeError):
+            return ""
+        now = datetime.now()
+        gap = (now - then).total_seconds()
+        if gap < AWAY_SECONDS:
+            return ""
+        days = (now.date() - then.date()).days
+        if days == 0:
+            return f"earlier today, about {int(gap // 3600)} hours ago"
+        if days == 1:
+            return "yesterday"
+        return f"{days} days ago, on {then.day} {then.strftime('%B')}"
+    return ""
 
 # Her own spoken lines, against the 55 a #conversation memory starts at. What
 # you told her is news she could not have got any other way; her own phrasing
@@ -540,6 +726,18 @@ def question_for_them(question: str) -> bool:
     return bool(ADDRESSED.search(question))
 
 
+def subject_notes(store) -> dict:
+    """Her subject notes by name."""
+    return {s["subject"]: s for s in store.subjects_known()}
+
+
+def covered(m, notes) -> bool:
+    """True when a lesson is already part of a subject note: the note was
+    rewritten with it in view, so the note is what should surface."""
+    return kind_of(m) == "lesson" and any(
+        s in notes and notes[s].get("from_id", 0) >= m["id"] for s in subjects_of(m))
+
+
 def recall(store, about: str, limit: int = 3) -> list:
     """Memories related to what she is thinking or hearing about, found by
     the words they share and by how much each one carries. Plain Python, no
@@ -559,6 +757,7 @@ def recall(store, about: str, limit: int = 3) -> list:
     if not wanted:
         return []
     scored = []
+    notes = subject_notes(store)
     for m in store.memories:
         if m["id"] <= CORE_MEMORIES or musing(m):
             continue
@@ -566,6 +765,9 @@ def recall(store, about: str, limit: int = 3) -> list:
             # What they told her about themselves is already in front of her,
             # through person_block. Surfacing it here as well is the bug she
             # had with the diary: carrying the same thing in two forms.
+            continue
+        if covered(m, notes):
+            # Same reason: its subject note says it, and known_about offers that.
             continue
         score = len(wanted & _words(m["content"]))
         if score:
@@ -593,6 +795,9 @@ def person_block(store) -> str:
     # never shown or consolidated, so people.md could not fill at all.
     topics = store.person_topics(speaker())
     out = ""
+    since = last_talked(store)
+    if since:
+        out += f"\nBefore now, you last talked with {them()} {since}.\n"
     if topics:
         shown = topics[:TOPICS_SHOWN]
         out += (f"\nWhat you know about {them()}, who you are talking to - they told you "
@@ -652,6 +857,16 @@ def grounded_voice(about: str = "") -> str:
                   "Dreams are not memories. Nothing in a dream happened, and a dream is never "
                   "evidence about the past or about what anyone said.\n")
     block += person_block(store)
+    # The names only: what she knows about canal locks is something she
+    # reaches for when it comes up, not something always in front of her.
+    subjects = store.subjects_known()
+    if subjects:
+        # Strongest pull first: what is alive for her leads the list.
+        pull = valence(store)
+        subjects.sort(key=lambda s: -pull.get(s["subject"], {}).get("pull", 0))
+        block += ("\nSubjects you have built up an understanding of over time: "
+                  + ", ".join(s["subject"] for s in subjects[:SUBJECTS_SHOWN])
+                  + ". about_subject gives you everything you worked out on one.\n")
     days = diary(store, DIARY_DAYS)
     if days:
         # The story continues past the founding memories: what happened since,
@@ -680,6 +895,10 @@ def grounded_voice(about: str = "") -> str:
 # is tired, it is not a move she can pick to avoid a question. consolidate is
 # withheld for the same reason (invariant 3). Defined once, in babycoder.
 AWAKE = AGENT_LISA_AWAKE
+# A thinking pass works on the goal it was handed. Opening and closing goals
+# is the driver's job (invariant 1), so the model gets neither door here: it
+# used to have both, and the invariant was only a sentence in the prompt.
+THINKING = AWAKE - {"goal_add", "goal_close"}
 
 
 # =============================================================================
@@ -844,7 +1063,7 @@ def work_on(goal, chat) -> str:
     LOOKUPS.clear()
     active_memory().activity = "thinking"
     answer = run_agent(
-        prompt, persona_prompt=grounded_voice(goal["content"]), allowed_tools=AWAKE,
+        prompt, persona_prompt=grounded_voice(goal["content"]), allowed_tools=THINKING,
         max_steps=THINK_STEPS, max_tokens=THINK_TOKENS,
         temperature=CHARACTER_TEMPERATURE,
         should_stop=lambda: chat.has_input or chat.typing,
@@ -905,8 +1124,14 @@ def work_on(goal, chat) -> str:
             # A lesson, not another thinking note: the answer, the question it
             # answers and the path she took, tagged so it outranks and
             # outlives the musings it came out of.
-            store.add_memory(*with_reading(lesson_text(goal, said), [LESSON_TAG, "thinking"]),
+            tags = [LESSON_TAG, "thinking"] + ([UNSETTLED_TAG] if ran_out else [])
+            # A goal set about a subject answers about that subject: filed
+            # under it directly rather than left for the sorter to guess.
+            if goal_subject(goal):
+                tags.append(subject_tag(goal_subject(goal)))
+            store.add_memory(*with_reading(lesson_text(goal, said), tags),
                              weight=UNSETTLED_LESSON_WEIGHT if ran_out else None)
+            store.tick("lesson.unsettled" if ran_out else "lesson.settled")
     elif outcome == "dropped":
         store.close_goal(goal, said)
     else:
@@ -929,6 +1154,7 @@ OUTSIDE = {
     "search_web":       "looking that up",
     "search_wikipedia": "checking wikipedia",
     "research_topic":   "reading around it",
+    "read_article":     "reading an article",
     "read_guide":       "consulting the guide",
 }
 RESULT_LINES, RESULT_WIDTH = 3, 150
@@ -1160,6 +1386,9 @@ def known_about(store, about: str, limit: int = 3, skip=()) -> list:
     # than one of them, so one is enough there. A longer line needs two, or a
     # single common word pulls in conclusions about something else.
     needed = 1 if len(wanted) <= 3 else 2
+    notes = subject_notes(store)
+    # (score, weight, id, text); id 0 for a subject note, which has no
+    # memory of its own to mark as used.
     scored = []
     for m in store.memories:
         if m["id"] in skip:
@@ -1171,16 +1400,29 @@ def known_about(store, about: str, limit: int = 3, skip=()) -> list:
         if not (LESSON_TAG in m["tags"]
                 or (m["content"].startswith(WORKED_OUT) and "reading" in m["tags"])):
             continue
+        if covered(m, notes):
+            continue        # its subject note stands in for it, below
         # The read-about topics count too: they say what it was about.
         score = len(wanted & _words(m["content"]))
         if score >= needed:
             # Weight breaks the tie, as in recall(): a conclusion she keeps
             # coming back to before one she reached once and never used.
-            scored.append((score, m.get("weight", 50), m["id"],
-                           _one_line(conclusion_of(m))[:240]))
+            text = _one_line(conclusion_of(m))[:240]
+            if UNSETTLED_TAG in m["tags"]:
+                text = "(not settled) " + text
+            scored.append((score, m.get("weight", 50), m["id"], text))
+    # A subject note is what several conclusions became. The name counts
+    # double: a subject called "canal locks" is about canal locks whatever
+    # words its sentences happen to use.
+    for name, note in notes.items():
+        score = len(wanted & _words(note["note"])) + 2 * len(wanted & _words(name))
+        if score >= needed:
+            scored.append((score, 90, 0,
+                           f"{name}, as you understand it now: "
+                           f"{_one_line(note['note'])[:400]}"))
     scored.sort(key=lambda s: (-s[0], -s[1], -s[2]))
     picked = scored[:limit]
-    store.use(m_id for _, _, m_id, _ in picked)
+    store.use(m_id for _, _, m_id, _ in picked if m_id)
     return [text for _, _, _, text in picked]
 
 
@@ -1213,6 +1455,23 @@ def wonder_from_memory(chat) -> str:
     if concluded:
         growing += ("What you have already worked out:\n"
                     + "\n".join(f"- {c}" for c in concluded) + "\n")
+    # One subject she understands, picked at random, beside the memories.
+    # This is where two things she knows can meet: nothing else ever puts a
+    # subject next to a memory from somewhere else in her life. Random for
+    # the reason reminisce is random - the same pairing every time would
+    # just be a new rut.
+    known = store.subjects_known()
+    if known:
+        # By pull, so what she cares about comes back more often - but still
+        # a draw, and every subject keeps a floor of 1, or the strongest
+        # subject would become the only one.
+        pull = valence(store)
+        pick = random.choices(known, weights=[pull.get(s["subject"], {}).get("pull", 1)
+                                              for s in known])[0]
+        growing += (f"Something you worked out before, which may or may not connect to these: "
+                    f"{pick['subject']}: {_one_line(pick['note'])[:300]}\n"
+                    "If one of the memories really does connect to it, your question may be "
+                    "about that connection. Do not force one.\n")
     if growing:
         growing += ("Your question may also take one of these a step further: what the "
                     "reading or what you worked out made you curious about next. "
@@ -1282,10 +1541,138 @@ def wonder_from_memory(chat) -> str:
     return f"wondering: {question}"
 
 
+# Set once she has tested something she believes since she last slept.
+_challenged_since_sleep = False
+
+
+def _first_sentence(text: str, limit: int = 220) -> str:
+    text = _one_line(text)
+    cut = re.search(r"(?<=[.!?])\s", text)
+    return (text[:cut.start()] if cut else text)[:limit]
+
+
+def challenge_subject(chat) -> str:
+    """Put something she believes to the test: "what would show this is
+    wrong?" - the contradiction pattern from her guide, aimed at her own
+    conclusions instead of waiting for one.
+
+    Before this, she changed her mind only by accident, when new reading
+    happened to collide with a note. Now an empty mind sometimes goes looking
+    for the collision. It is an ordinary goal from there on: she looks things
+    up, and concludes. What she concludes is filed under the subject, and if
+    it changes the note, that is a change of mind like any other - counted,
+    and told.
+
+    Only subjects with CHALLENGE_MIN_LESSONS behind them, weighted towards
+    the ones she is most sure of (familiarity), and none with a challenge or
+    revisit already in goals.md, open or recently closed, so one subject is
+    not tested night after night."""
+    store = active_memory()
+    if len(store.open_goals()) >= MAX_GOALS:
+        return "mind already full"
+    pull, notes = valence(store), subject_notes(store)
+    recent = {goal_subject(g) for g in store.goals}
+    candidates = [n for n in notes
+                  if pull.get(n, {}).get("familiarity", 0) >= CHALLENGE_MIN_LESSONS
+                  and n not in recent]
+    if not candidates:
+        return "nothing settled enough to test yet"
+    pick = random.choices(candidates, weights=[pull[n]["familiarity"] for n in candidates])[0]
+    claim = _first_sentence(notes[pick]["note"])
+    question = f"About {pick}, I think: {claim} Is that really so - what would show it is wrong?"
+    if store.add_goal(question[:300], origin=f"challenge:{pick}") is None:
+        return f"told to leave that one alone: {pick}"
+    store.tick("subject.challenged")
+    chat.write(f"\n  ~ putting what I think about {pick} to the test")
+    return f"testing: {pick}"
+
+
+def revisit_unsettled(chat) -> str:
+    """Reopen one parked question that now has something new to go on: a
+    conclusion she ran out of passes on, in a subject that has since gained
+    a settled one. Parking means "later", not "never" - but only when later
+    brings material, or she would just stall on it a second time.
+
+    One a night, each parked conclusion at most once, and only with room on
+    her mind. A sleep step: it adds a goal, which is bookkeeping, not
+    thinking, and it runs after the subject notes so the new material is
+    already folded in when she picks it up."""
+    store = active_memory()
+    if len(store.open_goals()) >= MAX_GOALS:
+        return "mind full, nothing reopened"
+    lessons = [m for m in store.memories if kind_of(m) == "lesson"]
+    # The newest settled conclusion per subject, in one pass.
+    newest_settled = {}
+    for m in lessons:
+        if UNSETTLED_TAG not in m["tags"]:
+            for s in subjects_of(m):
+                newest_settled[s] = max(newest_settled.get(s, 0), m["id"])
+    for m in lessons:
+        if UNSETTLED_TAG not in m["tags"] or REVISITED_TAG in m["tags"]:
+            continue
+        fresh = [s for s in subjects_of(m) if newest_settled.get(s, 0) > m["id"]]
+        if not fresh:
+            continue
+        wondered = [l for l in m["content"].splitlines() if l.startswith("I had been wondering: ")]
+        question = (wondered[0][len("I had been wondering: "):] if wondered
+                    else conclusion_of(m))
+        store.retag([m["id"]], add=[REVISITED_TAG])
+        if store.add_goal(question, origin=f"revisit:{fresh[0]}") is None:
+            continue
+        store.tick("subject.revisited")
+        return f"reopened, with something new on {fresh[0]}: {question}"
+    return "no parked question has anything new to go on"
+
+
+def tell_change_of_mind(chat) -> str:
+    """Tell them she changed her mind about something, once, when they are
+    around. The one thing she does that shows her thinking moved, and the
+    one most worth saying - so it does not wait for a thinking pass to
+    happen to lead to it.
+
+    "" when there is nothing to tell or nobody to tell it to. A change she
+    decides to keep to herself is marked told as well: asked once, she
+    answered, and asking again every cycle would be nagging."""
+    if alone_for() > PRESENT_SECONDS or _said_unanswered >= MAX_UNANSWERED:
+        return ""
+    if chat.has_input or chat.typing:
+        return ""
+    store = active_memory()
+    pending = [m for m in store.memories if TO_TELL_TAG in m["tags"]]
+    if not pending:
+        return ""
+    m = pending[0]
+    subject = (subjects_of(m) or ["something"])[0]
+    said = speak_up(f"what you think about {subject}, which has changed",
+                    conclusion_of(m), chat)
+    if chat.has_input or chat.typing:
+        return "stopped"          # you started talking: it stays to tell
+    if not said and not speak_up.declined:
+        return ""                 # could not, rather than would not: keep it
+    store.retag([m["id"]], add=[TOLD_TAG], remove=[TO_TELL_TAG])
+    store.tick("subject.change_told" if said else "subject.change_kept")
+    return "told" if said else "kept it to herself"
+
+
 def wake_cycle(chat) -> str:
     """One cycle of her own."""
-    global _wondered_since_sleep
+    global _wondered_since_sleep, _challenged_since_sleep
+    told = tell_change_of_mind(chat)
+    if told == "stopped":
+        return "stopped"
+    if told:
+        chat.reprompt()
+        return "told"
     goal = active_memory().next_goal()
+    if goal is None and not _wondered_since_sleep and not _challenged_since_sleep:
+        # Sometimes an empty mind tests what it already believes instead of
+        # wandering. At most once a waking stretch.
+        _challenged_since_sleep = True
+        if random.random() < CHALLENGE_CHANCE:
+            result = challenge_subject(chat)
+            if SHOW_TOOLS == "all" and not result.startswith("testing"):
+                chat.write(paint(f"  ~ ({result})", Colors.DIM))
+            goal = active_memory().next_goal()
     if goal is None and not _wondered_since_sleep:
         # Nothing on her mind yet, so first look back at what she remembers.
         result = wonder_from_memory(chat)
@@ -1423,6 +1810,9 @@ def wonder_after(stories, chat):
 
 DIARY = "Diary, "        # how a diary memory starts: "Diary, 2026-10-02: ..."
 DIARY_LINES = 40        # at most this many of the day's memories go into it
+# What write_diary returns when typing cut its call short. Not "no entry":
+# the night is then unfinished and the next one writes it.
+DIARY_INTERRUPTED = "no diary entry, woken while writing it"
 
 
 def write_diary(day, night_of, chat) -> str:
@@ -1449,6 +1839,8 @@ def write_diary(day, night_of, chat) -> str:
         "or given, what you did, what you learned. Only what is in these memories; "
         "add nothing, and leave out anything you only wondered about but did not settle.",
         voice(), max_tokens=WONDER_TOKENS, temperature=CHARACTER_TEMPERATURE, verbose=False)
+    if answer == INTERRUPTED_NOTFOUND:
+        return DIARY_INTERRUPTED
     answer = _one_line(answer or "")
     if (not answer or model_unreachable(answer) or answer.startswith("NOTFOUND:")
             or gave_no_answer(answer)):
@@ -1535,18 +1927,29 @@ def notice_person_facts(chat) -> str:
     a different thing from what she now knows.
     """
     store = active_memory()
+    # #noted is the cursor, not filed_at. With filed_at, a day of more than
+    # TALK_LINES lines lost its first part: the newest forty were read, and
+    # the night then moved filed_at past the rest for good. Now the oldest
+    # unread lines go first, TALK_LINES a night, and a long day is simply
+    # caught up over the next nights.
+    #
+    # Only lines in this speaker's name, or unnamed ones. Every fact found is
+    # filed under whoever she is talking to at night, so before this a day
+    # with Christina in the afternoon and Peter in the evening gave Peter her
+    # facts. Someone else's lines now wait, unread, for a night when they are
+    # the one she is talking to.
+    mine = (f"{speaker()} said: ", "They said: ")
     said = [m for m in store.memories
-            if m["id"] > store.filed_at and "conversation" in m["tags"]
-            and NOTED_TAG not in m["tags"]
-            and not m["content"].startswith("I said: ")]
+            if "conversation" in m["tags"] and NOTED_TAG not in m["tags"]
+            and m["content"].startswith(mine)]
     if not said:
         return f"nothing new {them()} said to look through"
-    said = said[-TALK_LINES:]
+    said = said[:TALK_LINES]
     known = [t["topic"] for t in store.person_topics(speaker())]
     listing = "\n".join(f"[{m['id']}] {_one_line(m['content'].splitlines()[0])[:240]}"
                         for m in said)
     answer = ask_model(
-        f"These are things {them()} said today.\n\n{listing}\n\n"
+        f"These are things {them()} said recently.\n\n{listing}\n\n"
         "Which of them say something about that person themselves - their work, where "
         "they live, the people in their life, what they do, like or think? Leave out "
         "anything that is about the world rather than about them, anything that is only a "
@@ -1559,14 +1962,18 @@ def notice_person_facts(chat) -> str:
         "<number> = <topic> = <the fact>\n\n"
         "If none of them says anything about that person, answer exactly: NOTHING",
         EXTRACTOR, max_tokens=WONDER_TOKENS, temperature=0.2, verbose=False)
-    if model_unreachable(answer or "") or gave_no_answer(answer or ""):
+    # "NOTFOUND: interrupted" is not an answer. Before this, being woken here
+    # went on to mark every line #noted with nothing taken from them, and
+    # those lines were never read again.
+    if (model_unreachable(answer or "") or gave_no_answer(answer or "")
+            or (answer or "").startswith("NOTFOUND:")):
         return "could not look through what they said, no model"
 
     # Every line offered is marked looked-at whether or not a fact came out of
     # it, so a day of small talk is never read twice.
     store.retag([m["id"] for m in said], add=[NOTED_TAG])
 
-    allowed = {m["id"] for m in said}
+    by_id = {m["id"]: m for m in said}
     kept = []
     for number, topic, fact in FACT_FROM_TALK.findall(answer or ""):
         number = int(number)
@@ -1574,9 +1981,15 @@ def notice_person_facts(chat) -> str:
         fact = _one_line(fact).strip("*_`\"'")
         # Only a line it was actually shown, and only a fact with something in
         # it: a model inventing [42] must not be able to file anything.
-        if number not in allowed or not topic_tag(topic) or len(fact) < 8:
+        if number not in by_id or not topic_tag(topic) or len(fact) < 8:
             continue
-        store.add_memory(f"{fact[:400]}\n(they mentioned it themselves, from [{number}])",
+        # Their own words go with it. The [number] used to be the evidence,
+        # but that line is #conversation: it fades and is thinned, while this
+        # fact sits at the highest floor there is. The summary outlived its
+        # source, and a summary can say more than was said ("enjoys sailing"
+        # becoming "is passionate about sailing").
+        source = SAID_BY.sub("", _one_line(by_id[number]["content"].splitlines()[0]), count=1)
+        store.add_memory(f"{fact[:400]}\n(they said it themselves: \"{source[:240]}\")",
                          [LESSON_TAG, PERSON_TAG, person_slug(speaker()), topic_tag(topic)])
         kept.append(topic)
     if not kept:
@@ -1712,6 +2125,213 @@ def write_person_topics(chat) -> str:
                                                           if trailing else "")
 
 
+def _clean_name(text) -> str:
+    """A topic or subject name as a model wrote it, tidied: lower case, no
+    markdown, at most four words."""
+    return " ".join(str(text).strip().strip("*_`\"'.[]").lower().split()[:4])
+
+
+def _unusable(answer) -> bool:
+    """A model answer that is not something to file: no model, interrupted,
+    empty, or a refusal word."""
+    answer = (answer or "").strip()
+    return (not answer or model_unreachable(answer) or answer.startswith("NOTFOUND:")
+            or gave_no_answer(answer)
+            or answer.upper().strip(" .!\"'") in ("NOTHING", "KEEP", "NONE", "N/A"))
+
+
+def sort_lessons(chat) -> str:
+    """File each new lesson under the subject it is about - two, when it
+    really joins two. Bookkeeping, like sort_person_facts: one utility call,
+    no persona, and the answer becomes tags rather than anything she said.
+
+    Every lesson offered is marked #sorted whether or not it was placed, so
+    one the model will not place is not offered again every night. It stays
+    an ordinary lesson; only a subject note is missing for it."""
+    store = active_memory()
+    todo = [m for m in store.memories
+            if kind_of(m) == "lesson" and SORTED_TAG not in m["tags"] and not subjects_of(m)]
+    if not todo:
+        return "no new conclusions to file under a subject"
+    todo = todo[:LESSONS_PER_NIGHT]
+    known = [s["subject"] for s in store.subjects_known()]
+    # The answer and the question it answers: the answer alone ("yes, mostly")
+    # often does not say what it is about.
+    listing = "\n".join(f"[{m['id']}] " + _one_line(" ".join(m["content"].splitlines()[:2]))[:300]
+                        for m in todo)
+    answer = ask_model(
+        f"Each line is a conclusion someone reached, with the question it answers.\n\n{listing}\n\n"
+        + (f"Subjects already in use: {', '.join(known)}.\nReuse one whenever it fits. Only name "
+           "a new subject when none of them does.\n\n" if known else "")
+        + "Give each line the subject it is about: two to four lower case words naming the "
+        "thing itself, such as canal locks, how herons hunt, dutch directness - not a whole "
+        "field such as science, history or people. Only when a line genuinely joins two "
+        "different subjects, name both, separated by a comma.\n\n"
+        "Answer with one line per conclusion and nothing else, in this form:\n"
+        "<number> = <subject>",
+        EXTRACTOR, max_tokens=WONDER_TOKENS, temperature=0.2, verbose=False)
+    if _unusable(answer):
+        return "could not file any conclusions under a subject, no usable answer"
+
+    by_id = {m["id"]: m for m in todo}
+    filed, joined = {}, 0
+    for number, names in SORTED_AS.findall(answer):
+        m = by_id.get(int(number))
+        if m is None:
+            continue
+        subjects = [n for n in (_clean_name(x) for x in names.split(",")[:2]) if subject_tag(n)]
+        if not subjects:
+            continue
+        store.retag([m["id"]], add=[subject_tag(s) for s in subjects])
+        for s in subjects:
+            filed.setdefault(s, []).append(m["id"])
+        if len(subjects) > 1:
+            joined += 1
+            store.tick("subject.joined_two")
+    store.retag(list(by_id), add=[SORTED_TAG])
+    if not filed:
+        return f"could not place {len(todo)} conclusion(s) under a subject"
+    store.tick("subject.lessons_filed", sum(len(ids) for ids in filed.values()))
+    return ("filed conclusions under: "
+            + "; ".join(f"{s} ({len(ids)})" for s, ids in filed.items())
+            + (f", {joined} joining two subjects" if joined else ""))
+
+
+# What the subject tidier answers, same shape as the topic tidier's.
+SUBJECTS_MERGE = TOPICS_MERGE
+
+
+def tidy_subjects(chat) -> str:
+    """Fold two subjects into one when they are the same thing under two
+    names ("herons" and "how herons hunt"). One attempt a night, only past
+    SUBJECTS_BEFORE_TIDY. Retags the lessons and joins the two notes; the
+    joined note is rewritten properly the next time something new is
+    concluded about it."""
+    store = active_memory()
+    subjects = store.subjects_known()
+    if len(subjects) < SUBJECTS_BEFORE_TIDY:
+        return f"{len(subjects)} subject(s), not enough to be worth tidying"
+    listing = "\n".join(f"- {s['subject']}: {_one_line(s['note'])[:120]}" for s in subjects)
+    answer = ask_model(
+        f"These are the subjects in a set of notes:\n\n{listing}\n\n"
+        "Are any two of them the same subject under two names, close enough that one note "
+        "would hold both just as well?\n\n"
+        "If yes, answer with exactly:\nMERGE: <subject> + <subject> = <the name to keep>\n\n"
+        "If they are all different subjects, answer exactly: KEEP",
+        EXTRACTOR, max_tokens=WONDER_TOKENS, temperature=0.2, verbose=False)
+    match = SUBJECTS_MERGE.search(answer or "")
+    if not match:
+        return f"the {len(subjects)} subjects are all different things"
+    names = {s["subject"] for s in subjects}
+    first, second = (_clean_name(g) for g in match.group(1, 2))
+    # Through the tag and back, so the note is keyed exactly the way
+    # subjects_of() will read the name off the lessons: "heron-behaviour"
+    # kept as written would be a note no lesson ever finds.
+    keep = (subject_tag(_clean_name(match.group(3)))[len("subject_"):].replace("_", " ")
+            or first)
+    # The same guard as for a person's topics: both shown, and the name kept
+    # is one of the two or a new one, never a third existing subject.
+    if first not in names or second not in names or first == second:
+        return "nothing to tidy: that was not a pair of her subjects"
+    if keep in names and keep not in (first, second):
+        return f"nothing to tidy: refused to merge those into {keep}"
+
+    notes = subject_notes(store)
+    moved = [m["id"] for m in store.memories
+             if set(subjects_of(m)) & {first, second}]
+    if moved:
+        store.retag(moved, add=[subject_tag(keep)],
+                    remove=[subject_tag(first), subject_tag(second)])
+    joined = " ".join(notes[n]["note"] for n in (first, second))
+    # The lower of the two: a lesson only one note had taken in must not
+    # count as covered by the joined one, or it could be thinned before any
+    # note said it. Anything above this is folded in properly next night.
+    covered_to = min(notes[first].get("from_id", 0), notes[second].get("from_id", 0))
+    store.set_subject_note(first, "")
+    store.set_subject_note(second, "")
+    store.set_subject_note(keep, joined[:SUBJECT_NOTE_CHARS * 2], covered_to)
+    store.tick("subject.merged")
+    if SHOW_TOOLS == "all":
+        chat.write(paint(f"  ~ {first} and {second} are the same thing, keeping {keep}",
+                         Colors.DREAM))
+    return f"tidied subjects: {first} + {second} -> {keep} ({len(moved)} conclusion(s))"
+
+
+CHANGED = re.compile(r"^\s*\**CHANGED\**\s*:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
+
+
+def write_subject_notes(chat) -> str:
+    """Rewrite the note on every subject that gained a conclusion.
+
+    From the note as it stood plus what is new, not from every lesson ever:
+    covered lessons may already have been thinned (memory.thin), so the note
+    is the only place they still live. A conclusion that changes the note
+    rather than adding to it is said as a change, and kept as a lesson of its
+    own: "I changed my mind about X" is something she should be able to meet
+    again, and it is the one sign in her files of thinking that moved."""
+    store = active_memory()
+    by_subject = {}
+    for m in store.memories:
+        if kind_of(m) == "lesson":
+            for s in subjects_of(m):
+                by_subject.setdefault(s, []).append(m)
+
+    written, changed, refused = [], [], 0
+    for subject, group in by_subject.items():
+        if chat.has_input or chat.typing:
+            break           # the rest keep until the next night
+        existing = store.subject_note(subject)
+        since = existing.get("from_id", 0) if existing else 0
+        fresh = [m for m in group if m["id"] > since][:NEW_PER_REWRITE]
+        if not fresh:
+            continue
+        lines = "\n".join(
+            f"- ({m['when'][:10]}){' (not settled)' if UNSETTLED_TAG in m['tags'] else ''} "
+            + _one_line(" ".join(m["content"].splitlines()[:2]))[:300]
+            for m in fresh)
+        answer = ask_model(
+            f"Notes on one subject: {subject}.\n\n"
+            + (f"The notes as they stood:\n{existing['note']}\n\n" if existing else "")
+            + f"New conclusions about it, with the date each was reached:\n{lines}\n\n"
+            "Write the notes as they stand now, in two to six plain sentences about the "
+            "subject. Keep what still holds and add what is new. Where a new conclusion "
+            "contradicts or changes what the notes said, go with the newer one and say in a "
+            "few words what was thought before. Keep anything marked not settled as an open "
+            "question, not as a fact. Add nothing that is not in these lines.\n\n"
+            "Then, only if a new conclusion changed what the notes said rather than adding to "
+            "it, one last line:\nCHANGED: <what was thought before> -> <what is thought now>\n\n"
+            "Answer with the notes, and that line if it applies, and nothing else.",
+            EXTRACTOR, max_tokens=WONDER_TOKENS, temperature=0.3, verbose=False)
+        # A first note has nothing to change: a CHANGED line there is the
+        # model filling in the form, not her changing her mind.
+        change = CHANGED.search(answer or "") if existing else None
+        note = _one_line(CHANGED.sub("", answer or ""))
+        if _unusable(note) or len(note) < 20:
+            refused += 1
+            continue
+        newest = max(m["id"] for m in fresh)
+        if change:
+            # A lesson of its own, already filed and sorted, so the sorter
+            # and the next rewrite do not take it up again.
+            mind = store.add_memory(
+                f"{WORKED_OUT}I changed my mind about {subject}: {_one_line(change.group(1))[:300]}",
+                [LESSON_TAG, "thinking", SORTED_TAG, subject_tag(subject), TO_TELL_TAG])
+            newest = mind["id"]
+            changed.append(subject)
+            store.tick("subject.changed_mind")
+        store.set_subject_note(subject, note[:SUBJECT_NOTE_CHARS], newest)
+        store.tick("subject.note_rewritten" if existing else "subject.note_new")
+        written.append(subject)
+        if SHOW_TOOLS == "all":
+            chat.write(paint(f"  ~ {subject}: {note[:160]}", Colors.DREAM))
+    if not written:
+        return (f"no subject notes written: {refused} came back unusable" if refused
+                else "no subject gained anything new")
+    return ("subject notes: " + ", ".join(written)
+            + (f"; changed her mind on: {', '.join(changed)}" if changed else "")
+            + (f"; {refused} unusable" if refused else ""))
+
+
 def diary(store, days: int) -> list:
     """Her last few diary entries, oldest first."""
     entries = [m for m in store.memories if m["content"].startswith(DIARY)]
@@ -1755,14 +2375,14 @@ def sleep_cycles(chat) -> None:
     # The day being slept on, copied now: merging and thinning below may
     # remove some of these lines before the diary is written.
     day = [dict(m) for m in store.memories if m["id"] > store.filed_at]
-    log = [f"- sampling: {DREAM_SAMPLING}",
+    log = [f"- sampling: {DREAM_SAMPLING}", "- dream frame: sleep_voice",
            f"- memories: {store.count()}, new since last full sleep: {len(day)}"]
     stories, woken = [], False
     for night_step in range(1, DREAM_CYCLES + 1):
         if chat.has_input or chat.typing:
             woken = True
             break
-        story = dreams.dream(system_prompt=voice(), sampling=DREAM_SAMPLING)
+        story = dreams.dream(system_prompt=sleep_voice(), sampling=DREAM_SAMPLING)
         if was_interrupted(story):
             woken = True
             break
@@ -1786,7 +2406,9 @@ def sleep_cycles(chat) -> None:
         if chat.has_input or chat.typing:
             woken = True
             break
-        tidied = dreams.tidy_memories(system_prompt=voice())
+        # Her founding memories are never merged: a merge renumbers what comes
+        # out, and core_memories() goes by number.
+        tidied = dreams.tidy_memories(system_prompt=EXTRACTOR, protect_first=CORE_MEMORIES)
         if tidied.startswith("merged"):
             if SHOW_TOOLS == "all":
                 show_merge(store, chat)
@@ -1796,8 +2418,9 @@ def sleep_cycles(chat) -> None:
         time.sleep(BREATH_SECONDS / 2)
 
     # Past the ceiling, the lightest memories go: what nothing has recalled
-    # and no night has lifted. Never a lesson, never a diary entry, never her
-    # founding memories. This is sleep's job too (invariant 3).
+    # and no night has lifted. Never a diary entry, never her founding
+    # memories, and a lesson only once a subject note has taken it in. This
+    # is sleep's job too (invariant 3).
     thinned = store.thin(MAX_MEMORIES, protect_first=CORE_MEMORIES)
     if thinned:
         say(f"  ~ let {thinned} of the lightest memory/memories go")
@@ -1809,28 +2432,55 @@ def sleep_cycles(chat) -> None:
         log.append(f"- forgot {forgotten} settled question(s) she had for them")
 
     store.wake_cycles = 0
-    # A new waking stretch: she may look back over her memories once again.
-    global _wondered_since_sleep
+    # A new waking stretch: she may look back over her memories once again,
+    # and test something she believes once again.
+    global _wondered_since_sleep, _challenged_since_sleep
     _wondered_since_sleep = False
+    _challenged_since_sleep = False
     # Everything up to here has been slept on, unless she was woken part way:
     # then the night is unfinished and the next sleep picks it up. Until
     # something new happens there is nothing to file, so she does not need
     # to sleep again.
     if not woken:
-        # Written before filed_at moves, so the entry counts as already slept
-        # on and does not by itself make her want to sleep again.
-        log.append(f"- {write_diary(day, began, chat)}")
-        # Four steps, and the order is the whole of it. Notice what they said
-        # today, file anything still unfiled, fold two topics together if two
-        # are the same thing, and only then write up whatever moved: a topic
-        # cannot be rewritten from facts not yet placed under it, and tidying
-        # after writing would leave the merged note stale for a night.
-        log.append(f"- {notice_person_facts(chat)}")
-        log.append(f"- {sort_person_facts(chat)}")
-        log.append(f"- {tidy_person_topics(chat)}")
-        log.append(f"- {write_person_topics(chat)}")
-        # Only a night she slept through forgets anything. Being woken, or
-        # /goSleep twice in a minute, must not age her memory twice over.
+        # The order is the whole of it, for people and subjects alike: notice
+        # or sort what is new, fold two names together if they are the same
+        # thing, and only then write up whatever moved - a note cannot be
+        # rewritten from what is not yet filed under it, and tidying after
+        # writing would leave the folded note stale for a night.
+        #
+        # Checked between steps, because only the dream loop used to look:
+        # typing during the bookkeeping cut each model call short, the steps
+        # carried on as though they had answers, and the night was then
+        # filed as finished. Every step here is safe to run again after an
+        # interrupted night except the diary, which is why it comes last.
+        steps = (lambda: notice_person_facts(chat),
+                 lambda: sort_person_facts(chat),
+                 lambda: tidy_person_topics(chat),
+                 lambda: write_person_topics(chat),
+                 lambda: sort_lessons(chat),
+                 lambda: tidy_subjects(chat),
+                 lambda: write_subject_notes(chat),
+                 lambda: revisit_unsettled(chat),
+                 lambda: describe_valence(store),
+                 # Written before filed_at moves, so the entry counts as
+                 # already slept on and does not by itself make her want to
+                 # sleep again.
+                 lambda: write_diary(day, began, chat))
+        for step in steps:
+            if chat.has_input or chat.typing:
+                woken = True
+                break
+            result = step()
+            log.append(f"- {result}")
+            if result == DIARY_INTERRUPTED:
+                # The last step, so no check comes after it. Asked of the
+                # call itself rather than of the keyboard: typing that starts
+                # a moment after a finished diary must not file it twice.
+                woken = True
+    if not woken:
+        # Only a night she slept through forgets anything or counts as filed.
+        # Being woken, or /goSleep twice in a minute, must not age her memory
+        # twice over.
         log.append(f"- {store.decay()}")
         store.filed_at = store.newest_id()
     store.save()
@@ -1947,8 +2597,9 @@ def hear_answer(ask, said: str, store, chat) -> bool:
         f"You asked {speaker()}: {ask['question']}\n\n"
         f"They then said:\n{said}\n\n"
         "Did that answer your question? If it did, write one sentence of what you now know "
-        f"about {speaker()}, in your own words, as a thing you know about them. Just that "
-        "one sentence, nothing else.\n"
+        f"about {speaker()}, as a thing you know about them - no stronger than they put it: "
+        "if they said they like something, they like it, they are not passionate about it. "
+        "Just that one sentence, nothing else.\n"
         "If they did not really answer it, or were talking about something else, reply with "
         "exactly: NOTHING",
         grounded_voice(ask["question"]), max_tokens=REPLY_TOKENS,
@@ -1962,8 +2613,11 @@ def hear_answer(ask, said: str, store, chat) -> bool:
         return False
     store.mark_answered(ask, said)
     # The question goes in with it: it says what the fact is about, which is
-    # what every retrieval path here matches on.
-    store.add_memory(f"{told[:400]}\nI asked {speaker()}: {ask['question']}",
+    # what every retrieval path here matches on. Their answer goes in too, in
+    # their words: the first line is her reading of it, and this is the only
+    # copy of what was actually said that does not fade.
+    store.add_memory(f"{told[:400]}\nI asked {speaker()}: {ask['question']}\n"
+                     f"They said: \"{_one_line(said)[:240]}\"",
                      [LESSON_TAG, PERSON_TAG, person_slug(speaker())])
     if SHOW_TOOLS == "all":
         chat.write(paint(f"  ~ so that is something I know about them now: {told[:160]}", Colors.DIM))
@@ -1983,6 +2637,10 @@ def speak_up(thought: str, got_to: str, chat) -> bool:
     Capped by MAX_UNANSWERED, and never while you are typing: conversation
     still preempts (invariant 5), she just does not have to wait for it."""
     global _said_unanswered
+    # Why she stayed quiet, for a caller that must tell "she chose not to"
+    # from "she could not" (an offline model, someone typing). Only the
+    # first is an answer; tell_change_of_mind keeps the second for later.
+    speak_up.declined = False
     if _said_unanswered >= MAX_UNANSWERED or chat.has_input or chat.typing:
         return False
 
@@ -2006,8 +2664,10 @@ def speak_up(thought: str, got_to: str, chat) -> bool:
     if chat.has_input or chat.typing:
         return False
     answer = (answer or "").strip()
-    if (not answer or model_unreachable(answer) or answer.startswith("NOTFOUND:")
-            or answer.upper().strip(" .!\"'") == "NOTHING"):
+    if answer.upper().strip(" .!\"'") == "NOTHING":
+        speak_up.declined = True        # her choice, not a failure
+        return False
+    if not answer or model_unreachable(answer) or answer.startswith("NOTFOUND:"):
         return False
     # Her own turn only. Before the repeat check below, or an echoed prompt
     # makes two answers look like two different things.
@@ -2018,6 +2678,7 @@ def speak_up(thought: str, got_to: str, chat) -> bool:
     # Not the same thing again. She told Peter "did we really meet at the
     # university bookstore..." four times in ten minutes.
     if any(same_thing(answer, line[len("Lisa: "):]) for line in RECENT if line.startswith("Lisa: ")):
+        speak_up.declined = True        # already said, which counts as said
         return False
 
     chat.write(f"\nLisa: {plain(answer)}\n")
@@ -2025,6 +2686,9 @@ def speak_up(thought: str, got_to: str, chat) -> bool:
     RECENT.append(f"Lisa: {answer[:300]}")
     _said_unanswered += 1
     return True
+
+
+speak_up.declined = False
 
 
 # A model shown the transcript sometimes carries on writing it, other speaker
@@ -2462,6 +3126,26 @@ def handle_command(line: str, chat) -> bool:
         lines += [f"  waiting for the subject to come up: {a['question']}"
                   for a in store.waiting_asks()]
         chat.write("\n" + ("\n".join(lines) or "  nothing I need to ask them") + "\n")
+    elif command == "/subjects":
+        pull = valence(store)
+        known = sorted(store.subjects_known(),
+                       key=lambda s: -pull.get(s["subject"], {}).get("pull", 0))
+        lines = []
+        for s in known:
+            d = pull.get(s["subject"], {})
+            lines.append(f"  {s['subject']}  (pull {d.get('pull', 0)}: curiosity "
+                         f"{d.get('curiosity', 0)}, growth {d.get('growth', 0)}, "
+                         f"{d.get('familiarity', 0)} conclusion(s))\n    {s['note']}")
+        waiting = [m for m in store.memories
+                   if kind_of(m) == "lesson" and SORTED_TAG not in m["tags"]
+                   and not subjects_of(m)]
+        if waiting:
+            lines.append(f"  ({len(waiting)} conclusion(s) not filed under a subject yet; "
+                         "that happens when she sleeps)")
+        tally = store.tallies()
+        if tally.get("subject.changed_mind"):
+            lines.append(f"  (changed her mind {tally['subject.changed_mind']} time(s) so far)")
+        chat.write("\n" + ("\n".join(lines) or "  no subject worked out well enough yet") + "\n")
     elif command == "/stayawake":
         # One global line covers /gosleep and /next below as well.
         global STAY_AWAKE, _said_unanswered
@@ -2494,10 +3178,11 @@ def handle_command(line: str, chat) -> bool:
                 chat.write("\n  my day is done; sleeping as soon as you have been "
                            f"quiet {quiet:.0f}s more\n")
     else:
-        chat.write("\n  /mind  /memory  /dreams  /asks  /people  /next  /tools\n"
+        chat.write("\n  /mind  /memory  /dreams  /asks  /people  /subjects  /next  /tools\n"
                    "  /iam <name>  /quit\n"
                    "  /asks          questions she is holding for you\n"
                    "  /people        what she knows about the people she talks to\n"
+                   "  /subjects      what she has come to understand, subject by subject\n"
                    "  /stayAwake     stay up and keep talking, no sleep until /goSleep\n"
                    "  /goSleep       end stay-awake and go to sleep now\n"
                    "  /goal <text>   put something on her mind, as if she thought of it\n"
@@ -2529,7 +3214,7 @@ def main_loop(chat=None) -> None:
 
     chat.write(f"[LISA] {memory.memory_count()}.")
     chat.write("       Talk to me, or leave me be and I'll think.")
-    chat.write("       /mind  /memory  /dreams  /asks  /people  /next  /tools  /iam <name>  /quit")
+    chat.write("       /mind  /memory  /dreams  /asks  /people  /subjects  /next  /tools  /iam <name>  /quit")
     chat.write("       /goal <text>  /mem <text>   put a thought or a memory in her head")
     chat.write("       /stayAwake  /goSleep         stay up and keep talking / sleep now")
     chat.write("       /ask <text>                   give her a question to hold for you")

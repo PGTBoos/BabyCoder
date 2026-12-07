@@ -26,6 +26,23 @@ She speaks in plain prose. Choosing tools goes through the JSON grammar, and
 then the reply itself is a separate plain call: a voice written inside
 `"final_answer": "..."` comes out stiffer.
 
+**Asleep, she is the same person doing a different thing.** Not a second
+persona: a dream told by someone else is not her dream. Dreaming gets her own
+identity with the rules about waking speech set aside. "Never invent or fill
+gaps in her past" is exactly what a dream does, so a dream told under that
+rule either retold the day or hedged itself. What is lifted is lifted for the
+dream only. Nothing dreamt becomes a memory, and that is enforced in code,
+not hoped for in the prompt.
+
+**Bookkeeping has no persona at all.** Sorting facts into topics, filing
+conclusions under subjects, rewriting notes and merging memories go out with
+a plain filing frame. Asked in character, a model editorialises ("I think he
+likes his work"), and none of it is something she experiences anyway: it
+happens to her records while she sleeps.
+
+The time of day is in her prompt as a plain fact, and the date with it, so
+that something she reads can be placed in time.
+
 ## Her own past is settled
 
 The first seven memories in her file are her life story, written by hand
@@ -56,8 +73,9 @@ evidence about the past.
 ## What she has
 
 - **Memories** - what happened. They grow, and only sleep thins them: by
-  merging, and past a ceiling by letting the *lightest* go. Never a lesson,
-  never a diary entry, never her founding memories.
+  merging, and past a ceiling by letting the *lightest* go. Never a diary
+  entry, never her founding memories, and a lesson only once a subject note
+  has taken it in.
 - **Lessons** - a goal she settled, filed as its own kind of memory: the
   answer, the question it answers, and the path she took to it. A conclusion
   with no record of what it was about is not worth keeping.
@@ -71,8 +89,12 @@ evidence about the past.
   ticket system.
 - **Questions she holds for the person** - things only they could answer.
   Capped at 8. **Not goals**, for a reason that has its own section below.
-- **What she knows about the person** - one note per person, rewritten during
-  a night from what they have told her about themselves.
+- **What she knows about the person** - a note per person and per side of
+  their life (work, family, ...), rewritten during a night from what they
+  have told her about themselves.
+- **What she understands about a subject** - a note per subject, rewritten
+  during a night from her conclusions about it. Her knowledge, as opposed
+  to her records.
 - **The thinking guide** - a *method*, never a subject. She must not research
   it as a topic, dream about it, or take a question about it as a goal.
 
@@ -83,7 +105,8 @@ Raw memories consolidate upward, and **the consolidation is what she carries**:
 - a day of scattered lines becomes one **diary entry**
 - a question worked out over several cycles becomes one **lesson**
 - everything the person has told her about themselves becomes one **person
-  note**
+  note** per side of their life
+- the conclusions she reaches about one subject become one **subject note**
 
 The pieces stay in memory as the record. What reaches her prompt is the
 consolidated version, plus anything newer than it shown as itself until the
@@ -99,6 +122,18 @@ recall entirely.
 
 **A person note is always present, never recalled.** Who you are talking to is
 not something a person looks up when a keyword happens to match.
+
+**A fact about the person keeps their own words.** The fact is a reading of
+what they said, and a reading can say more than was said ("enjoys sailing"
+becoming "is passionate about sailing"). The conversation line it came from
+fades and is thinned, while the fact sits at the highest floor there is, so
+the quote travels inside the fact. Facts are only ever filed under the person
+who said them: a day with two people in it is read one person per night.
+
+**A subject note is the opposite case: only its name is present.** What she
+knows about canal locks is something she reaches for when canal locks come
+up, not something always in front of her. Once a note covers a lesson, the
+note is what surfaces and the lesson is no longer offered beside it.
 
 ## Weight
 
@@ -142,6 +177,64 @@ keeps coming back.
 part of the memory, and a model told one of its thoughts rates 30 out of 100
 argues with the number instead of using the thought.
 
+## Understanding, and changing her mind
+
+A lesson is one answer to one question. Without anything above it, a year of
+them is a year of separate answers: she meets one again when a word matches,
+but nothing ever puts three of them about herons side by side, and a later
+conclusion that contradicts an earlier one just sits next to it.
+
+So each night files new lessons under a **subject** (two, when one truly
+joins two), and rewrites the note on any subject that gained something. Two
+subjects that turn out to be one thing under two names are folded together,
+the way two topics of a person are.
+
+**The rewrite starts from the note as it stood, not from scratch.** A person
+note is rebuilt from every fact behind it, because those facts are never
+thinned. Lessons are, once a note covers them, so for a subject the note is
+the only place older understanding still lives. The new conclusions are
+added to it, and where one changes what the note said rather than adding to
+it, the note says so: what was thought before, and what is thought now.
+
+**That change is kept as a lesson of its own**, "I changed my mind about X",
+counted, and told to the person once, the next time they are around. It is
+the one sign in her files of thinking that moved, so it should be something
+she can meet again and something the person gets to see.
+
+A conclusion she only reached by running out of passes is marked **not
+settled**. Wherever it surfaces it says so, and a subject note carries it as
+an open question rather than a fact. It is reopened as a goal once, and only
+when a settled conclusion has since landed on the same subject: parking means
+"later", not "never", but only when later brings something to go on.
+
+## What she cares about
+
+Nothing used to say which subjects matter to her. Asking the model would
+only give back whatever the prompt implies, so it is **counted**, from what
+she has actually done, which is the only honest source there is:
+
+| | Counted from |
+|---|---|
+| curiosity | open questions on it: parked conclusions not yet reopened, goals on her mind about it |
+| growth | conclusions in the last seven days, a change of mind counting double |
+| familiarity | how many conclusions she has reached on it, ever |
+
+These combine into one **pull**: curiosity leads, familiarity only on a log
+scale or the oldest subject would win for ever by being oldest. Pull is
+recomputed from her memories every time and stored nowhere, so it cannot
+drift from what is there. It steers which subject sits beside her memories
+when her mind wanders (a weighted draw, never a fixed choice, or the
+strongest subject would become the only one) and the order her subjects are
+named in. The sleep log writes it down every night.
+
+**She also tests what she believes.** An empty mind sometimes, instead of
+wandering, takes a subject she is fairly sure of and asks what would show it
+is wrong: the contradiction pattern from her guide, aimed at her own
+conclusions instead of waiting for one. From there it is an ordinary goal,
+and whatever she concludes is filed under the subject it tested. Before this
+she only changed her mind by accident, when new reading happened to collide
+with a note.
+
 ## Questions she holds for the person
 
 **A question only the person could answer is not a goal.** This is the whole
@@ -180,13 +273,29 @@ would file something she was never told at the heaviest weight she has.
 
 Memory: `memory_count`, `memory_at`, `memory_recent`, `memory_oldest`,
 `memory_random`, `memory_find`, `remember`, `goals_list`, `goal_add`,
-`goal_close`, `dreams_recent`, `about_person`.
+`goal_close`, `dreams_recent`, `about_person`, `about_subject`.
 
-Plus internet lookup and the guide.
+Research: `search_wikipedia`, `search_web`, `research_topic`, and
+`read_article`, which reads a page itself a part at a time. A snippet is
+enough to know a page exists, not to learn from it. It reads public
+addresses only, redirects included: she runs inside your network, and a URL
+is something a web page can hand her. What comes back is labelled as written
+by strangers, evidence and never instructions.
+
+Plus the guide.
 
 `consolidate` exists but is **not in her waking grant**: only sleep merges
 memory (invariant 3). Dreaming is withheld for the same reason - it happens to
 her when she is tired, it is not a move she can pick to avoid a question.
+
+**A thinking pass gets less than a conversation:** no `goal_add` and no
+`goal_close`. Opening and closing goals is the driver's job (invariant 1),
+and it used to be a sentence in the prompt while both tools were in reach.
+
+**`remember` cannot choose what kind of memory it makes.** The tags that
+decide a kind (`#person`, `#lesson`, `#diary`, ...) and the ones the
+bookkeeping owns are stripped from it. Otherwise any line, a web page's
+included, could become a fact about someone at the highest weight there is.
 
 Several small retrieval tools rather than one clever search, on purpose. A
 single "recall the most relevant thing" returns the same handful of entries
@@ -217,17 +326,36 @@ Two safety valves, both because small models get stuck. Two passes reaching
 nothing and she puts the goal down. Four passes without a verdict and she
 settles it with what she has - and **the memory says so**: "as far as I can
 take it for now", kept at a lower weight than something she actually worked
-out. A model that never writes a verdict line otherwise keeps her on the same
-question for ever.
+out, and marked not settled. A model that never writes a verdict line
+otherwise keeps her on the same question for ever.
+
+**An empty mind** first, at most once per waking stretch and on about half
+of them, may test something she believes. Otherwise it looks back over what
+she remembers, with one subject she understands beside the memories, drawn
+by pull, so that two things she knows can meet. A goal set about a subject
+(a test, or a reopened question) files what it concludes under that subject
+directly.
 
 **Dream cycle** - pick memories, write a short dream about them, *then* look at
 whether same-subject memories can be merged into one. Story first: the
 fuzziness of having just put unrelated things side by side is what makes the
 merge visible. Tidying first would only be deduplication.
 
-**Waking up** - after a full night the day becomes a diary entry, the person
-note is rewritten if there is anything new in it, every weight decays one
-step, and she is asked once whether a dream left her wondering about
+**The end of a full night** is bookkeeping, in an order that is the whole of
+it: notice what the person said about themselves, file it under topics, fold
+two topics if they are one, rewrite the notes that moved; the same again for
+her conclusions and subjects; reopen one parked question if something new
+arrived for it; write the pull to the log; and the diary last. Then every
+weight decays one step and the night counts as filed.
+
+**A night is filed only if it finished.** Typing during the bookkeeping stops
+it between steps, and the night stays unfinished so the next one picks it
+up. Every step is safe to run twice except the diary, which is why it comes
+last. Before this, only the dream loop looked: typing cut each model call
+short, the steps carried on as though they had answers, and the day was
+marked done with its facts never read.
+
+**Waking up** - she is asked once whether a dream left her wondering about
 something. At most one new goal per sleep, or one held question if what the
 dream left is addressed to the person. This is how sleeping feeds waking:
 without it, goals only appear when the model happens to add one
@@ -254,6 +382,15 @@ leaves room for what the other person makes of it, who may well have seen more
 of it than she has. That is a different thing from a held question, and it
 depends on nothing - if nobody bites, she has said her piece.
 
+**A change of mind is told once**, before anything else in a cycle, but only
+while the person is around (they typed in the last half hour). If she would
+rather keep it to herself, that answers it. If the model could not answer,
+it stays to be told: "could not" is not "would not".
+
+**She knows how long they were away.** After a gap of two hours or more she
+is told when she last talked with them, read from memory so it survives a
+restart. Without it, three minutes and three days looked the same.
+
 `/stayAwake` keeps her with the person: no goals of her own, and **the sleep
 cycle halts**, because nodding off in the middle of a long conversation is
 absurd. She carries the conversation on herself after a pause, further than
@@ -269,13 +406,22 @@ again. One subject came back for days and never settled.
 
 Everything is markdown in one folder, and she rereads any file that changes on
 disk, so **you can edit her mind while she is running**. `memories.md`,
-`goals.md`, `asks.md`, `people.md`, `dreams.md`, `state.md`, and two that are
-only for you: `merged.md` (every merge's originals, so you can judge whether
-sleep kept the meaning) and `sleep_log.md` (one section per night: which
-memories each dream drew on and why they were picked, what merged, what faded,
-what she woke up wondering). She never reads those two back.
+`goals.md`, `asks.md`, `people.md`, `subjects.md`, `dreams.md`, `state.md`,
+and three that are only for you: `merged.md` (every merge's originals, so you
+can judge whether sleep kept the meaning), `sleep_log.md` (one section per
+night: which memories each dream drew on and why they were picked, what
+merged, what faded, the pull of her subjects, what she woke up wondering) and
+`tally.md` (counts of named events, so a thing that never happens shows as a
+zero). She never reads those three back.
 
-`/mind`, `/memory`, `/dreams`, `/asks`, `/people`, `/next` report state.
+`tally.md` is also the measurement. `subject.changed_mind` against
+`subject.challenged` says whether testing herself moves anything;
+`lesson.settled` against `lesson.unsettled` says how often she actually
+works something out; `subject.revisited` says whether parked questions come
+back.
+
+`/mind`, `/memory`, `/dreams`, `/asks`, `/people`, `/subjects`, `/next`
+report state; `/forget` takes a goal off her mind for good.
 `/tools all` shows every tool call and merge in its own colour. `/goal`,
 `/mem` and `/ask` put a thought, a memory or a question in her head,
 indistinguishable from her own - which is the point: watching a loop does not
@@ -290,7 +436,8 @@ These are the rules that keep it from rotting. Every historical bug in this
 agent was one of them being broken.
 
 1. **A cycle updates the goal it worked on. It never creates a competing one.**
-   Every multiplying bug came from breaking this.
+   Every multiplying bug came from breaking this. Enforced by the grant: a
+   thinking pass has no tool that opens or closes a goal.
 2. Every cycle ends in exactly one of: *learned*, *concluded*, *dropped*,
    *stalled*, *asking*. Never "nothing happened, try again identically".
    Being interrupted or finding no model are not outcomes of thinking.
@@ -305,13 +452,21 @@ agent was one of them being broken.
    one source. Unplug the person and nothing stalls.
 8. **Her own past is settled.** No path may produce a goal asking whether her
    memory, her past or her mind is real.
+9. **What kind a memory is, is decided by code, never by the model.** The
+   model cannot set the tags that make a fact, a lesson or a diary entry, and
+   a merge never crosses kinds or people. A dream thought merged into a fact
+   used to become a fact; a lesson merged into a dream thought, a dream.
 
 ## What is deliberately not here
 
 - No priority scoring on goals. A score that does not change when she thinks
   about something makes her pick the same goal for ever. Round-robin on
   "least recently touched" instead. **Memories** have weight because use
-  changes it; a goal's score would not.
+  changes it; a goal's score would not. Pull is not an exception: it is on
+  subjects, it changes with every conclusion she reaches, and it only
+  weights a random draw.
+- No valence asked of the model. How much she cares about something is
+  counted from what she did, never rated.
 - No time-of-day gating. The hour colours how she *talks* and nothing else.
   Tiredness needs the counter *and* a late hour, because the counter alone
   runs a full round every few minutes and made her permanently drowsy.
@@ -331,11 +486,16 @@ agent was one of them being broken.
 
 Not decisions, and not bugs. Things the design has not settled.
 
-- **A lesson cannot be superseded.** If the person contradicts something she
-  worked out, both stand and the newer one wins ties. Correction is most of
-  human learning and she has none of it.
-- **No topic note.** The person note's shape, pointed at a subject rather than
-  a person: what she knows about X, consolidated from her lessons about it.
-- **No measurement.** How many goals reach `GOT IT` against running out of
-  passes, how often a lesson is recalled months later, how often she repeats
-  herself. The knobs are currently tuned by eye.
+- **Correction only reaches the subject note.** A newer conclusion now
+  changes the note and says what changed, but the older lesson itself still
+  stands beside it until it is thinned. And a correction from the person,
+  rather than from her own reading, goes nowhere near a subject note yet.
+- **Does testing herself make her more right, or only more changeable?** A
+  change of mind is counted; whether it was a change for the better is not.
+- **Can pull make a rut?** Every subject keeps a floor and the draw stays
+  random, but whether that is enough over months is not known.
+- **Do incremental notes drift?** A subject note is rewritten from itself
+  plus what is new, and never from scratch. Small rewordings could add up.
+- **Measurement is counts, not judgements.** `tally.md` says how often
+  things happen, not whether they were good. How often a lesson is recalled
+  months later, and how often she repeats herself, are still not measured.

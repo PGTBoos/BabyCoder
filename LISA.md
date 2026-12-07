@@ -95,10 +95,20 @@ than hoped for:
 Two safety valves, both there because small models get stuck. After
 `STALLS_BEFORE_RESTING` (2) passes that reach nothing, she puts the goal down.
 After `MAX_PASSES` (4) passes without a verdict, she settles it with what she
-has, and the memory says so: "as far as I can take it for now".
+has, and the memory says so: "as far as I can take it for now". It is marked
+**not settled**, and says so wherever it turns up. Once something new is
+concluded on the same subject, the question goes back on her mind, once.
 
-She can look things up while thinking (Wikipedia, web search) and can consult
-her own thinking guide when she notices she is going in circles.
+She can look things up while thinking (Wikipedia, web search), read a page
+itself when a snippet is not enough, and consult her own thinking guide when
+she notices she is going in circles. A thinking pass cannot add or close
+goals: it works on the one it was given.
+
+When her mind is empty she does one of two things. Usually she looks back
+over what she remembers, with one subject she understands beside it, so two
+things she knows can meet. Sometimes, at most once between two nights, she
+takes something she is fairly sure of and asks what would show it is wrong,
+then goes and checks.
 
 ---
 
@@ -149,10 +159,12 @@ edit her memory underneath her.
 | `goals.md` | what she is working out, open and recently closed |
 | `asks.md` | questions she is holding for you |
 | `people.md` | what she knows about the people she talks to |
+| `subjects.md` | what she understands about each subject she has worked on |
 | `dreams.md` | the last 10 dreams |
 | `state.md` | counters: wake cycles, last filed memory, next free number |
 | `merged.md` | every merge sleep made, originals and replacement |
 | `sleep_log.md` | one section per night, so you can read back what sleeping did |
+| `tally.md` | counts of named events, so something that never happens shows as a zero |
 
 A memory looks like this:
 
@@ -200,14 +212,14 @@ Three forces move it, and **nothing judges importance**:
 
 Weight then decides what comes back and what goes. Recall scores shared words
 times weight, so relevance still leads but a lesson beats a passing line. When
-the store is full, the lightest go first, never a lesson or a diary entry or
-her founding memories.
+the store is full, the lightest go first: never a diary entry or her founding
+memories, and a lesson only once a subject note has taken it in.
 
 The weight is never shown to her. It is bookkeeping about her memory, not part
 of the memory, and a model told one of its thoughts rates 30 out of 100 argues
 with the number instead of using the thought.
 
-### Three layers, not one
+### Layers, not one
 
 The thing to notice is that memory is not flat. Raw memories get consolidated
 upward, and the consolidated version is what she carries:
@@ -217,8 +229,10 @@ upward, and the consolidated version is what she carries:
   happened since.
 - **A question** worked out over several cycles becomes one **lesson**,
   carrying the answer, the question it answers, and the path she took.
-- **Everything you have told her about yourself** becomes one **person note**
-  in `people.md`, rewritten during a night.
+- **Everything you have told her about yourself** becomes a **person note**
+  in `people.md`, one per side of your life, rewritten during a night.
+- **Her lessons about one subject** become a **subject note** in
+  `subjects.md`, rewritten during a night as she concludes more.
 
 This is why she does not drown. The pieces stay in `memories.md` as the
 record, but what reaches her prompt is the consolidation, with anything newer
@@ -234,6 +248,36 @@ chaotic.
 
 Tell her who you are with `/iam <name>` and her notes get filed against that
 name. She can also look up someone you mention who is not in the room.
+
+Each fact keeps your own words with it, because the fact is her reading of
+what you said and a reading can say more than you did. And facts are filed
+only under the person who said them: if two people talked to her in one day,
+each one's lines are read on a night when that person is the one she is
+talking to.
+
+After you have been away for a couple of hours or more, she is told when she
+last talked with you.
+
+### What she understands, and what she cares about
+
+A pile of separate answers is not understanding. So every night her new
+lessons are filed under subjects, and each subject that gained something
+gets its note rewritten: from the note as it stood plus what is new. Where
+something new changes what the note said rather than adding to it, the note
+says what was thought before. That change is also kept as a memory of its
+own, "I changed my mind about ...", and she tells you about it once, the
+next time you are around.
+
+Only the names of her subjects are always in front of her. The notes come
+back when a subject comes up, or when she asks for one with `about_subject`.
+
+Which subjects matter to her is counted, never asked. Each subject has a
+**pull**, made from how many open questions she has on it, how much she
+concluded on it this past week (a change of mind counting double), and how
+much she has concluded on it ever. Pull decides which subject sits beside her
+memories when her mind wanders, and the order her subjects are named in. It
+is recomputed every time from her memories, so it rises and fades with them.
+`/subjects` shows it, and every night in `sleep_log.md` records it.
 
 ### Her own past is settled
 
@@ -266,14 +310,22 @@ never evidence about the past.
 
 A night, in order: a dream, then an attempt to merge two memories that say the
 same thing, eight times over. Then the ceiling is enforced and the lightest
-memories go. Then, if she slept the night through, the day becomes a diary
-entry, the person note is rewritten if there is anything new in it, and every
-weight decays one step. Finally she may wake up wondering about something a
-dream left behind.
+memories go. Then the bookkeeping: what you said about yourself is noticed
+and filed and your notes are rewritten; her conclusions are filed under
+subjects and their notes are rewritten; one parked question may be reopened;
+the pull of her subjects is written to the log; and the day becomes a diary
+entry, last. Every weight decays one step. Finally she may wake up wondering
+about something a dream left behind.
+
+She dreams as herself, asleep. The rules she keeps awake about not inventing
+her past are set aside for the dream itself, because inventing and mixing is
+what a dream is; nothing dreamt ever becomes a memory. The bookkeeping is done
+without her persona at all: it happens to her records, not to her.
 
 Sleep is the only thing that shrinks memory. Waking never does bulk
-bookkeeping. And being woken part way leaves the night unfinished, so the next
-sleep picks it up rather than filing a day twice.
+bookkeeping. And being woken part way, during the dreams or during the
+bookkeeping, leaves the night unfinished, so the next sleep picks it up rather
+than filing a day twice or losing part of it.
 
 `sleep_log.md` records all of it: which memories each dream drew on and why
 they were picked, what was merged, what faded, what she woke up wondering. If
@@ -297,6 +349,7 @@ agent.
 | `/dreams` | the last few dreams |
 | `/asks` | questions she is holding for you, and any put to you unanswered |
 | `/people` | what she knows about the people she talks to |
+| `/subjects` | what she understands, subject by subject, with the pull of each |
 | `/next` | how many cycles before she gets sleepy |
 | `/iam <name>` | tell her who you are. Without this she only knows "they" |
 | `/stayAwake` | stay with you and keep talking. No sleep until `/goSleep` |
@@ -321,6 +374,8 @@ anywhere tells her.
 | `/goal <text>` | put something on her mind, as if she had thought of it |
 | `/mem <text>` | put something in her memory, as if she had lived it. `#tags` allowed |
 | `/ask <text>` | give her a question to hold for you |
+| `/forget` | list what is on her mind, numbered |
+| `/forget <n or text>` | take a goal off her mind for good: she refuses it if it comes up again |
 
 An injected goal is backdated so she picks it up on the very next cycle,
 otherwise with a full mind you would wait seven cycles to see any effect.
@@ -344,6 +399,13 @@ stopped, every one of them a patch for a symptom of a missing state model.
 4. Goals are capped and can be closed.
 5. Conversation preempts; it is never queued behind a thinking pass.
 6. Only her voice and state changes reach the screen.
+7. Nothing blocks on you answering.
+8. Her own past is settled.
+9. What kind a memory is, is decided by code, never by the model.
+
+The first and the last are enforced, not asked for: a thinking pass has no
+tool that opens or closes a goal, and `remember` cannot set the tags that
+make something a fact about you, a lesson or a diary entry.
 
 If you add something to her, the test worth holding it to is whether it lets
 you delete something. A change that removes nothing is usually a patch.
@@ -363,6 +425,13 @@ the same reason.
 
 She cannot settle whether her own past is real, and is not asked to.
 
+She cannot reach your own network. `read_article` reads public web
+addresses only, checked again at every redirect, and everything it returns is
+labelled as written by strangers.
+
+She cannot decide what kind of memory something is. A line she keeps with
+`remember` stays an ordinary memory, whatever tags she asks for.
+
 She has no sense of her own weights, her own cycle count, or the contents of
 `asks.md` as a list. Those are yours to read, not hers to manage.
 
@@ -372,7 +441,8 @@ She has no sense of her own weights, her own cycle count, or the contents of
 
 | Thing | Where |
 |---|---|
-| the loop, pacing, verdicts, asking, sleep | `lisa_agent.py` |
+| the loop, pacing, verdicts, asking, sleep, subjects, pull | `lisa_agent.py` |
+| looking things up, reading a page | `babycoder/tools/research.py` |
 | the memory files and everything that reads or writes them | `babycoder/tools/memory.py` |
 | dreaming, merging, the filters on unanswerable questions | `babycoder/tools/dreams.py` |
 | what tools exist and who is granted them | `babycoder/toolsets.py` |

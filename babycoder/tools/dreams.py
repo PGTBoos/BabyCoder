@@ -13,7 +13,7 @@ from datetime import datetime
 
 from ..core import CHARACTER_TEMPERATURE, tool
 from ..model import ask_model
-from .memory import active_memory, behaviour, consolidate
+from .memory import active_memory, behaviour, consolidate, kind_of
 
 DREAM_MAX_TOKENS = 1500   # room for a reasoning model to plan before 150 words
 DREAM_WORDS = 150
@@ -179,25 +179,36 @@ def dream(system_prompt="", sample=3, sampling="uniform"):
 
 
 @tool("Look for memories saying the same thing and merge them.")
-def tidy_memories(system_prompt="", sample=6):
+def tidy_memories(system_prompt="", sample=6, protect_first=0):
     """One anchor memory against a handful of others, not everything against
-    everything. Same subject only: merging unrelated memories loses both."""
+    everything. Same subject only: merging unrelated memories loses both.
+
+    protect_first: memories numbered this low are never merged. A merge gives
+    what comes out a new number, so a founding memory merged once silently
+    stopped being one."""
     mem = active_memory()
-    if mem.count() < 3:
+    candidates = [m for m in mem.memories if m["id"] > protect_first]
+    if len(candidates) < 3:
         return "too little to tidy"
-    anchor = mem.random(1)[0]
+    anchor = random.choice(candidates)
     # Related to the anchor, not picked at random beside it. See Memory.like:
     # a random handful almost never contains a same-subject pair, so almost
-    # nothing ever merged and her memories only grew.
-    others = mem.like(anchor, sample)
+    # nothing ever merged and her memories only grew. Same kind as well:
+    # consolidate refuses a merge across kinds, so offering one only wastes
+    # the night's call.
+    others = [m for m in mem.like(anchor, sample * 2)
+              if m["id"] > protect_first and kind_of(m) == kind_of(anchor)][:sample]
+    if not others:
+        return "nothing worth merging this time"
     listing = "\n".join(f"[{m['id']}] {m['content'][:150]}" for m in [anchor] + others)
 
     verdict = ask_model(
-        "Here are some things I remember.\n\n" + listing + "\n\n"
+        "Here are some memories, in the words they were kept in.\n\n" + listing + "\n\n"
         f"Are any of them about the SAME thing as [{anchor['id']}], closely enough that one "
         "sentence would remember them all just as well?\n\n"
         "If yes, reply with exactly:\nMERGE: <numbers, comma separated>\n"
-        "<the one sentence that replaces them>\n\n"
+        "<the one sentence that replaces them, in the same voice and point of view as the "
+        "memories it replaces, adding nothing they do not say>\n\n"
         "If they are about different things, reply with exactly: KEEP",
         system_prompt, max_tokens=1200, temperature=CHARACTER_TEMPERATURE)
 
@@ -212,3 +223,4 @@ def tidy_memories(system_prompt="", sample=6):
     if len(numbers) < 2 or anchor["id"] not in numbers or not merged:
         return "nothing worth merging this time"
     return consolidate(sorted(numbers), merged)
+

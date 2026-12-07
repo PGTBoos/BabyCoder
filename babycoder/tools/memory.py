@@ -210,6 +210,38 @@ def behaviour(m, trait):
     dream, weight, floor."""
     return KINDS[kind_of(m)][trait]
 
+
+# A lesson filed under a subject: #lesson #subject_canal_locks. The subject
+# note in subjects.md is built from these, the way a person's topic notes are
+# built from #person #topic_work.
+SUBJECT_PREFIX = "subject_"
+
+
+def subject_tag(subject):
+    """A subject as a tag: "canal locks" -> subject_canal_locks."""
+    slug = re.sub(r"[^a-z0-9]+", "_", str(subject or "").lower()).strip("_")
+    return SUBJECT_PREFIX + slug if slug else ""
+
+
+def subjects_of(m):
+    """The subjects a memory has been filed under, as plain names."""
+    tags = m["tags"] if isinstance(m, dict) else m
+    return [t[len(SUBJECT_PREFIX):].replace("_", " ") for t in tags if t.startswith(SUBJECT_PREFIX)]
+
+
+# Tags that decide what kind of memory something is, or that the bookkeeping
+# owns. The model's own remember() may not set them: left to it, any line - a
+# web page included - could become a weight-100 fact about someone, or a
+# lesson that is never thinned.
+RESERVED_TAGS = {"person", "lesson", "diary", "dreamt", "noted", "consolidated",
+                 "sorted", "unsettled", "revisited", "to_tell", "told"}
+RESERVED_PREFIXES = ("topic_", SUBJECT_PREFIX)
+
+
+def allowed_tag(tag):
+    tag = str(tag).lower().lstrip("#")
+    return tag not in RESERVED_TAGS and not tag.startswith(RESERVED_PREFIXES)
+
 # Being used is the only thing that raises a weight: a memory that keeps
 # turning out to be relevant earns its place, without anyone judging it.
 USE_BUMP = 4
@@ -1201,13 +1233,19 @@ class MemorySystem:
         founding memories, whatever their weight says.
 
         Oldest first among equal weights, so a tie breaks the way it used to.
+
+        One exception to "never a lesson": a lesson whose every subject note
+        already covers it. The note was rewritten with it in view, so the
+        knowledge survives in the note; without this, lessons were the one
+        thing that only ever grew. They still go last, by weight.
         """
         self._sync()
         excess = len(self._memories) - limit
         if excess <= 0:
             return 0
         droppable = [m for m in self._memories
-                     if m["id"] > protect_first and behaviour(m, "thin")]
+                     if m["id"] > protect_first
+                     and (behaviour(m, "thin") or self._covered_lesson(m))]
         droppable.sort(key=lambda m: (m.get("weight", _default_weight(m["tags"])), m["id"]))
         drop = {m["id"] for m in droppable[:excess]}
         if not drop:
@@ -1215,6 +1253,19 @@ class MemorySystem:
         self._memories = [m for m in self._memories if m["id"] not in drop]
         self._save_memories()
         return len(drop)
+
+    def _covered_lesson(self, m):
+        """A lesson every one of whose subject notes was written with it."""
+        if kind_of(m) != "lesson":
+            return False
+        names = subjects_of(m)
+        if not names:
+            return False
+        for name in names:
+            note = self._subject(name)
+            if not note or note.get("from_id", 0) < m["id"]:
+                return False
+        return True
 
     @property
     def memories(self):
@@ -1519,7 +1570,9 @@ def memory_find(about):
 @tool("Keep something worth knowing next time.",
       content=P("string"), tags=P("array", optional=True, items={"type": "string"}))
 def remember(content, tags=None):
-    active_memory().add_memory(content, tags)
+    if not isinstance(tags, (list, tuple)):
+        tags = [tags] if tags else []
+    active_memory().add_memory(content, [t for t in tags if allowed_tag(t)])
     return "kept"
 
 
@@ -1540,6 +1593,18 @@ def consolidate(indexes, merged):
     missing = [i for i, m in zip(ids, found) if m is None]
     if missing:
         return f"ERROR: no memories numbered {missing}"
+    # The union of the tags decides the kind of what comes out. Across kinds
+    # that let a dream thought merged with a fact become a fact, and a lesson
+    # merged with a dream thought become a dream. Same kind only.
+    kinds = {kind_of(m) for m in found}
+    if len(kinds) > 1:
+        return f"ERROR: will not merge different kinds of memory ({', '.join(sorted(kinds))})"
+    if kinds == {"person"}:
+        owners = {frozenset(t for t in m["tags"]
+                            if not t.startswith("topic_") and t != "consolidated")
+                  for m in found}
+        if len(owners) > 1:
+            return "ERROR: will not merge what different people said about themselves"
     tags = sorted({t for m in found for t in m["tags"]} | {"consolidated"})
     mem.delete(ids)
     new = mem.add_memory(merged, tags)
@@ -1632,3 +1697,4 @@ def dreams_recent():
     if not mem.dreams:
         return "NOTFOUND: no dreams kept"
     return "\n\n".join(f"[{d['when'][:16]}] {d['story']}" for d in mem.dreams)
+

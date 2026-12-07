@@ -33,6 +33,9 @@ Status: experimental, but both sides run end to end.
   any text editor. You can see her looking up Wikipedia (tool use is yellow)
   Or see her dreaming in green, or see her thinking throughout her days.
   She has a novel idea of dreaming; it isn't mainly cleanup; it drives her thoughts.
+  What she works out adds up: her conclusions build into an understanding per
+  subject, she tests what she believes, and she tells you when she changed her mind.
+  Which subjects she cares about is counted from what she does, not prompted.
 
   This is where most of my interest is these days. [Read more about Lisa.](../main/docs/Lisa.md)  
   It's is more akin to a research project for me.  
@@ -79,7 +82,9 @@ tool-calling model; reasoning models are handled too (see the coder page).
 | `coder_agent.py`, `architect_agent.py`, `agent_room.py` | The coding agents, and the room that runs them together. |
 | `designer_agent.py` | A small example: an agent made of nothing but a role and a set of granted tools. |
 | `emotion_agent.py` | An older experiment: a character whose emotions are kept in a tool schema. |
+| `LISA.md` | How Lisa works and how to run her, for someone meeting her for the first time. |
 | `LISA_DESIGN.md` | The design Lisa is written against. |
+| `docs/` | The two longer pages: [Lisa](../main/docs/Lisa.md) and [the coder](../main/docs/Coder.md). |
 | `tests/` | Offline checks, with a stand-in for the model server. No LM Studio needed. |
 
 Run the checks with:
@@ -97,11 +102,12 @@ MIT licensed.
 
 ## Putting a thought in her head
 
-Two commands write straight into her stores, decorated so that what she reads
+Three commands write straight into her stores, decorated so that what she reads
 back is identical to something she produced herself:
 
     /goal Why do gulls follow tractors across a field?
     /mem  I watched a heron at the Vooroever this morning #thinking
+    /ask  What do you do for work?
 
 You type plain text; the number, timestamp and tags are generated the way her
 own entries are. She has no way to tell. The one field that records where it
@@ -117,5 +123,10 @@ A goal her own filters would refuse (anything about whether her past is real)
 is still accepted, because you are the operator, but the console says it may
 loop.
 
+The opposite instrument is `/forget`: on its own it lists what is on her mind,
+numbered, and `/forget <number>` takes that thought off her mind for good. She
+refuses it if it comes up again.
+
 This is a development instrument, not part of who she is. Watching a loop does
-not tell you what would break it. `/injectgoal` and `/injectmem` work too.
+not tell you what would break it. `/injectgoal`, `/injectmem`, `/injectask`
+and `/unthink` work too.
