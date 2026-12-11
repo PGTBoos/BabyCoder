@@ -1017,7 +1017,16 @@ def read_verdict(answer: str):
     for i in range(len(lines) - 1, -1, -1):
         match = VERDICT.match(lines[i])
         if match:
-            said = match.group(2).strip().strip("*_\"'")
+            # A conclusion can run on past its first line. Take the lines under
+            # the verdict too, up to the first blank line, so the second
+            # sentence is not lost. After a blank line it is the model talking
+            # once it was done ("Let me know if...").
+            tail = [match.group(2)]
+            for line in lines[i + 1:]:
+                if not line.strip():
+                    break
+                tail.append(line)
+            said = _one_line(" ".join(tail)).strip("*_\"'")
             if not said:
                 said = " ".join(l.strip() for l in lines[:i]).strip()
             label = " ".join(match.group(1).upper().split())
@@ -1768,6 +1777,11 @@ def wonder_after(stories, chat):
         "If the dreams leave you with no question, make the second line exactly: NOTHING",
         voice(), max_tokens=WONDER_TOKENS, temperature=CHARACTER_TEMPERATURE, verbose=False)
 
+    # Woken while wondering is not an empty mind: say so in the sleep log
+    # instead of filing it as "nothing to wonder about".
+    if was_interrupted(answer) or chat.has_input or chat.typing:
+        return "woken while wondering about the dreams"
+
     # What she makes of the dream comes out even without a question: waking
     # up and mulling over a strange dream is part of her morning.
     thought = THOUGHT.search(answer or "")
@@ -2302,6 +2316,8 @@ def write_subject_notes(chat) -> str:
             "it, one last line:\nCHANGED: <what was thought before> -> <what is thought now>\n\n"
             "Answer with the notes, and that line if it applies, and nothing else.",
             EXTRACTOR, max_tokens=WONDER_TOKENS, temperature=0.3, verbose=False)
+        if was_interrupted(answer):
+            break  # woken: the rest keep until the next night
         # A first note has nothing to change: a CHANGED line there is the
         # model filling in the form, not her changing her mind.
         change = CHANGED.search(answer or "") if existing else None
